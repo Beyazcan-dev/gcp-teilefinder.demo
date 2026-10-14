@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a14" />
+  <title>GCP Teilefinder</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="bg-atmosphere" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="grid-lines"></div>
+  </div>
+
+  <main class="app">
+    <header class="app-header">
+      <div class="logo">
+        <div class="logo-mark">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z" stroke="url(#lg)" stroke-width="1.5" stroke-linejoin="round"/>
+            <path d="M12 7v10M7 9.5l10 5M17 9.5l-10 5" stroke="url(#lg)" stroke-width="1.2" stroke-linecap="round" opacity="0.7"/>
+            <defs>
+              <linearGradient id="lg" x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#a78bfa"/>
+                <stop offset="1" stop-color="#60a5fa"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="logo-text">
+          <h1>GCP Teilefinder</h1>
+          <p>Fahrzeugschein-Scan &amp; Teile-Recherche</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="panel input-panel">
+      <div class="scan-section">
+        <button id="scanBtn" class="btn btn-primary btn-large" type="button">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="icon">
+            <path d="M4 7h3l2-2h6l2 2h3a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1V8a1 1 0 011-1z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.6"/>
+          </svg>
+          Fahrzeugschein scannen
+        </button>
+        <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden />
+        <input id="fileInput" type="file" accept="image/*" hidden />
+        <button id="uploadBtn" class="btn btn-ghost" type="button">oder Foto aus Galerie wählen</button>
+      </div>
+
+      <div id="previewWrap" class="preview-wrap" hidden>
+        <img id="previewImg" alt="Vorschau Fahrzeugschein" />
+        <button id="removeImgBtn" class="remove-btn" type="button" aria-label="Foto entfernen">&times;</button>
+      </div>
+
+      <div class="divider-row"><span>oder Fahrzeugschein-Daten manuell eingeben</span></div>
+
+      <div class="kba-row">
+        <div class="field field-half">
+          <label for="hsn">HSN</label>
+          <input id="hsn" type="text" inputmode="text" maxlength="4" placeholder="z. B. 0001" />
+        </div>
+        <div class="field field-half">
+          <label for="tsn">TSN</label>
+          <input id="tsn" type="text" inputmode="text" maxlength="6" placeholder="z. B. BBG" />
+        </div>
+      </div>
+      <p class="field-hint">Ohne Fahrzeugschein-Foto reichen HSN und TSN für die Teilesuche.</p>
+
+      <div class="field">
+        <label for="teilewunsch">Teilewunsch</label>
+        <textarea id="teilewunsch" rows="2" placeholder="z. B. Achsmanschette außen vorne"></textarea>
+      </div>
+
+      <button id="suchenBtn" class="btn btn-accent btn-large" type="button">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="icon">
+          <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/>
+          <path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        Teil suchen
+      </button>
+    </section>
+
+    <section id="loadingSection" class="loading-section" hidden>
+      <div class="spinner" aria-hidden="true">
+        <div class="ring"></div>
+        <div class="ring ring-2"></div>
+        <div class="ring ring-3"></div>
+      </div>
+      <p id="loadingText">Fahrzeugschein wird analysiert …</p>
+    </section>
+
+    <section id="errorSection" class="error-section" hidden>
+      <div class="error-card">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="icon">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M12 8v5M12 16h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        <p id="errorText"></p>
+        <button class="btn btn-ghost" type="button" onclick="document.getElementById('errorSection').hidden = true">Schließen</button>
+      </div>
+    </section>
+
+    <section id="results" class="results" hidden></section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>
