@@ -43,7 +43,7 @@ const LIMITS = {
   pruefungMs: Number(process.env.LIMIT_PRUEFUNG_MS) || 60000,
   recherchePfadMs: Number(process.env.LIMIT_RECHERCHE_PFAD_MS) || 120000,
   abschlussMs: Number(process.env.LIMIT_ABSCHLUSS_MS) || 90000,
-  gesamtMs: Number(process.env.LIMIT_GESAMT_MS) || 300000,
+  gesamtMs: Number(process.env.LIMIT_GESAMT_MS) || 150000,
   maxSuchanfragenProPfad: 3,
   maxProduktseitenProPfad: 5,
   maxKonfliktRecherchen: 1,
@@ -66,6 +66,26 @@ function neueVorgangsId() {
   return `v${Date.now().toString(36)}-${vorgangsZaehler}`;
 }
 
+/* ============================================================
+   Diagnose-Logging (Zeitstempel + Vorgangs-ID)
+   Es werden ausschließlich technische Metadaten protokolliert –
+   niemals API-Schlüssel, FINs, Bilder oder vollständige Eingabetexte.
+   ============================================================ */
+
+function logZeile(ebene, vorgangsId, meldung) {
+  const zeile = `[${new Date().toISOString()}]${vorgangsId ? `[${vorgangsId}]` : ''} ${meldung}`;
+  if (ebene === 'error') console.error(zeile);
+  else console.log(zeile);
+}
+
+function logInfo(vorgangsId, meldung) {
+  logZeile('info', vorgangsId, meldung);
+}
+
+function logErr(vorgangsId, meldung) {
+  logZeile('error', vorgangsId, meldung);
+}
+
 // Erzeugt einen Abbruch-Signal, das bei Zeitüberschreitung oder externem Abbruch auslöst.
 function mitZeitlimit(signal, ms) {
   const ctrl = new AbortController();
@@ -85,8 +105,9 @@ function mitZeitlimit(signal, ms) {
 }
 
 // Modellaufruf mit Zeitlimit und maximal einem Wiederholungsversuch bei 429/5xx.
-async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, ms = 30000, json = true }) {
-  const aufruf = async () => {
+async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, ms = 30000, json = true, rolle = 'modell', vorgangsId = '' }) {
+  const aufruf = async (versuch) => {
+    const start = Date.now();
     const limit = mitZeitlimit(signal, ms);
     try {
       const messages = [];
@@ -102,6 +123,7 @@ async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, 
         { signal: limit.signal }
       );
       const nachricht = res?.choices?.[0]?.message || {};
+      logInfo(vorgangsId, `Modellaufruf ok | rolle=${rolle} modell=${modell} status=200 dauer=${Date.now() - start}ms versuch=${versuch}`);
       // Reasoning-Modelle liefern teils nur reasoning_content.
       return String(nachricht.content || nachricht.reasoning_content || '');
     } finally {
@@ -110,18 +132,22 @@ async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, 
   };
 
   try {
-    return await aufruf();
+    return await aufruf(1);
   } catch (err) {
     const status = err?.status || err?.response?.status || 0;
     const message = String(err?.message || '');
     const header = err?.headers?.['retry-after'] || err?.response?.headers?.['retry-after'];
+    const istTimeoutOderAbbruch = /aborted|timeout/i.test(message);
     // Genau ein Wiederholungsversuch bei Rate-Limit, Serverfehler oder Zeitüberschreitung.
-    const wiederholbar = status === 429 || status >= 500 || /aborted|timeout/i.test(message);
-    if (wiederholbar) {
+    const wiederholbar = status === 429 || status >= 500 || istTimeoutOderAbbruch;
+    // Läuft der Gesamtvorgang bereits ab, nicht erneut versuchen (Gesamtlimit einhalten).
+    if (wiederholbar && !signal?.aborted) {
       const wartezeit = header ? Math.min(Number(header) * 1000 || 1000, 5000) : 1200;
+      logErr(vorgangsId, `Modellaufruf fehlgeschlagen | rolle=${rolle} modell=${modell} status=${status || 'n/a'} grund=${istTimeoutOderAbbruch ? 'timeout/abbruch' : 'serverfehler'} -> Wiederholung in ${wartezeit}ms`);
       await new Promise((r) => setTimeout(r, wartezeit));
-      return aufruf();
+      return aufruf(2);
     }
+    logErr(vorgangsId, `Modellaufruf endgültig fehlgeschlagen | rolle=${rolle} modell=${modell} status=${status || 'n/a'}${signal?.aborted ? ' (Gesamtvorgang abgebrochen)' : ''}`);
     throw err;
   }
 }
@@ -349,7 +375,7 @@ Importfahrzeuge können im Katalog fehlen. Dann nicht raten.
 Gib ausschließlich das verlangte JSON-Objekt zurück. Kein Markdown, kein Text davor oder danach.`;
 
 // Rolle 1: OCR / Fahrzeugdatenextraktion
-async function rolleFahrzeugdaten({ image, imageMime, hsn, tsn }, signal) {
+async function rolleFahrzeugdaten({ image, imageMime, hsn, tsn }, signal, vorgangsId = '') {
   const text = `Extrahiere die Fahrzeugdaten aus dem beigefügten Fahrzeugschein-Bild (falls vorhanden).
 Manuell vom Nutzer eingegebene, bereits bestätigte Werte:
 HSN: ${hsn || '(keine)'}
@@ -388,6 +414,8 @@ Antworte NUR mit JSON in dieser Form:
     maxTokens: 4000,
     signal,
     ms: LIMITS.ocrMs,
+    rolle: 'ocr',
+    vorgangsId,
   });
 
   const d = jsonAusText(antwort) || {};
@@ -410,7 +438,7 @@ Antworte NUR mit JSON in dieser Form:
 }
 
 // Rolle 2: Prüfung des Teilewunsches
-async function rolleTeilewunsch(teilewunsch, fahrzeugdaten, signal) {
+async function rolleTeilewunsch(teilewunsch, fahrzeugdaten, signal, vorgangsId = '') {
   const text = `Prüfe den folgenden Teilewunsch eines Kunden. Du recherchierst NICHT selbst.
 
 Teilewunsch: "${teilewunsch}"
@@ -445,6 +473,8 @@ Antworte NUR mit JSON:
     maxTokens: 1500,
     signal,
     ms: LIMITS.pruefungMs,
+    rolle: 'pruefung',
+    vorgangsId,
   });
 
   const d = jsonAusText(antwort);
@@ -469,7 +499,7 @@ Antworte NUR mit JSON:
 }
 
 // Rolle 3: Planung der allgemeinen Webrecherche
-async function rolleRechercheplan(fahrzeugdaten, teilewunsch, signal) {
+async function rolleRechercheplan(fahrzeugdaten, teilewunsch, signal, vorgangsId = '') {
   const text = `Erstelle Suchbegriffe für eine allgemeine Web-Recherche nach einem Ersatzteil.
 
 Fahrzeugdaten: ${JSON.stringify({
@@ -500,6 +530,8 @@ Maximal 3 Suchbegriffe.`;
     maxTokens: 1500,
     signal,
     ms: LIMITS.pruefungMs,
+    rolle: 'planung',
+    vorgangsId,
   });
   const d = jsonAusText(antwort) || {};
   return {
@@ -510,7 +542,7 @@ Maximal 3 Suchbegriffe.`;
 }
 
 // Rolle 3b: Extraktion aus tatsächlich abgerufenen Seiteninhalten
-async function rolleFundstellenExtrahieren(seiten, fahrzeugdaten, teilewunsch, signal) {
+async function rolleFundstellenExtrahieren(seiten, fahrzeugdaten, teilewunsch, signal, vorgangsId = '') {
   if (!seiten.length) return [];
   const kompakt = seiten.map((s, i) => ({
     nr: i + 1,
@@ -554,6 +586,8 @@ Antworte NUR mit JSON:
     maxTokens: 3000,
     signal,
     ms: LIMITS.recherchePfadMs,
+    rolle: 'extraktion',
+    vorgangsId,
   });
   const d = jsonAusText(antwort) || {};
   const roh = Array.isArray(d.fundstellen) ? d.fundstellen : [];
@@ -569,7 +603,7 @@ Antworte NUR mit JSON:
 }
 
 // Rolle 4: Auswertung der Bilstein-Recherche
-async function rolleBilsteinAuswertung(rohtext, url, fahrzeugdaten, teilewunsch, signal) {
+async function rolleBilsteinAuswertung(rohtext, url, fahrzeugdaten, teilewunsch, signal, vorgangsId = '') {
   const text = `Werte die folgende tatsächlich abgerufene Bilstein-/febi-PartsFinder-Seite aus.
 
 Quelle: ${url}
@@ -594,6 +628,8 @@ Antworte NUR mit JSON:
     maxTokens: 2500,
     signal,
     ms: LIMITS.recherchePfadMs,
+    rolle: 'bilstein',
+    vorgangsId,
   });
   const d = jsonAusText(antwort) || {};
   const roh = Array.isArray(d.fundstellen) ? d.fundstellen : [];
@@ -609,7 +645,7 @@ Antworte NUR mit JSON:
 }
 
 // Rolle 5: Abschließende Belegprüfung
-async function rolleBelegpruefung(eingabe, signal) {
+async function rolleBelegpruefung(eingabe, signal, vorgangsId = '') {
   const text = `Führe die abschließende Belegprüfung durch. Du ergänzt KEINE Nummern aus Modellwissen.
 
 ${JSON.stringify(eingabe, null, 0).slice(0, 24000)}
@@ -650,6 +686,8 @@ Antworte NUR mit JSON:
     maxTokens: 3500,
     signal,
     ms: LIMITS.abschlussMs,
+    rolle: 'pruefer',
+    vorgangsId,
   });
   const d = jsonAusText(antwort) || {};
   const erlaubte = [
@@ -678,26 +716,34 @@ Antworte NUR mit JSON:
    ============================================================ */
 
 // Weg A: allgemeine Webrecherche
-async function wegAllgemeineWebrecherche(fahrzeugdaten, teilewunsch, plan, signal, fort) {
+async function wegAllgemeineWebrecherche(fahrzeugdaten, teilewunsch, plan, signal, fort, vorgangsId = '') {
+  const start = Date.now();
   const ergebnis = { verfuegbar: true, grund: '', anbieter: SUCHANBIETER, suchbegriffe: [], fundstellen: [], seiten: [] };
   const suchbegriffe = plan.suchbegriffe.length
     ? plan.suchbegriffe
     : [teilewunsch];
   ergebnis.suchbegriffe = suchbegriffe.slice(0, LIMITS.maxSuchanfragenProPfad);
+  logInfo(vorgangsId, `Rechercheweg A Start | anbieter=${SUCHANBIETER} suchbegriffe=${ergebnis.suchbegriffe.length}`);
 
   const alleTreffer = [];
   for (const begriff of ergebnis.suchbegriffe) {
-    if (signal.aborted) break;
+    if (signal.aborted) {
+      logErr(vorgangsId, 'Rechercheweg A: Abbruch vor der Suchanfrage');
+      break;
+    }
     fort('Quellen werden durchsucht');
     const suche = await websuche(begriff, signal);
     if (!suche.ok) {
       ergebnis.verfuegbar = false;
       ergebnis.grund = suche.grund;
+      logErr(vorgangsId, `Rechercheweg A: Suche fehlgeschlagen | grund=${suche.grund}`);
       if (suche.grund === 'nicht_konfiguriert') {
+        logInfo(vorgangsId, `Rechercheweg A Ende | dauer=${Date.now() - start}ms verfuegbar=false grund=nicht_konfiguriert seiten=0 fundstellen=0`);
         return ergebnis;
       }
       continue;
     }
+    logInfo(vorgangsId, `Rechercheweg A: Suchanfrage ok | treffer=${suche.treffer.length}`);
     alleTreffer.push(...suche.treffer);
   }
 
@@ -706,6 +752,7 @@ async function wegAllgemeineWebrecherche(fahrzeugdaten, teilewunsch, plan, signa
       ergebnis.verfuegbar = false;
       ergebnis.grund = 'keine_suchtreffer';
     }
+    logInfo(vorgangsId, `Rechercheweg A Ende | dauer=${Date.now() - start}ms verfuegbar=${ergebnis.verfuegbar} grund=${ergebnis.grund} seiten=0 fundstellen=0`);
     return ergebnis;
   }
 
@@ -726,27 +773,34 @@ async function wegAllgemeineWebrecherche(fahrzeugdaten, teilewunsch, plan, signa
     }
   }
   ergebnis.seiten = seitenTexte.map((s) => ({ url: s.url, titel: s.titel, abgerufen: s.abgerufen }));
+  logInfo(vorgangsId, `Rechercheweg A: Seiten abgerufen=${ergebnis.seiten.length}`);
 
   if (!seitenTexte.length) {
     ergebnis.verfuegbar = false;
     ergebnis.grund = 'seiten_nicht_abrufbar';
+    logInfo(vorgangsId, `Rechercheweg A Ende | dauer=${Date.now() - start}ms verfuegbar=false grund=seiten_nicht_abrufbar seiten=0 fundstellen=0`);
     return ergebnis;
   }
 
   fort('Referenznummern werden verglichen');
-  ergebnis.fundstellen = await rolleFundstellenExtrahieren(seitenTexte, fahrzeugdaten, teilewunsch, signal);
+  ergebnis.fundstellen = await rolleFundstellenExtrahieren(seitenTexte, fahrzeugdaten, teilewunsch, signal, vorgangsId);
+  logInfo(vorgangsId, `Rechercheweg A Ende | dauer=${Date.now() - start}ms verfuegbar=${ergebnis.verfuegbar} seiten=${ergebnis.seiten.length} fundstellen=${ergebnis.fundstellen.length}`);
   return ergebnis;
 }
 
 // Weg B: Bilstein PartsFinder
-async function wegBilstein(fahrzeugdaten, teilewunsch, signal, fort) {
+async function wegBilstein(fahrzeugdaten, teilewunsch, signal, fort, vorgangsId = '') {
+  const start = Date.now();
   if (!BILSTEIN_AKTIV) {
+    logInfo(vorgangsId, 'Rechercheweg B Ende | deaktiviert');
     return { verfuegbar: false, grund: 'deaktiviert', url: 'https://partsfinder.bilsteingroup.com/de/index', fundstellen: [], seiten: [] };
   }
+  logInfo(vorgangsId, 'Rechercheweg B Start | Bilstein PartsFinder');
   fort('Quellen werden durchsucht');
   const url = 'https://partsfinder.bilsteingroup.com/de/index';
   const seite = await holeSeite(url, signal, 20000);
   if (!seite.ok) {
+    logErr(vorgangsId, `Rechercheweg B Ende | dauer=${Date.now() - start}ms grund=${seite.grund}`);
     return { verfuegbar: false, grund: seite.grund, url, fundstellen: [], seiten: [] };
   }
   const text = htmlZuText(seite.html);
@@ -754,6 +808,7 @@ async function wegBilstein(fahrzeugdaten, teilewunsch, signal, fort) {
   // Eine Suchabfrage ist damit ohne Umgehung von Schutzmaßnahmen nicht möglich.
   const istSpa = /vue\.global|recaptcha|id="app"/i.test(seite.html);
   if (istSpa && text.length < 3000) {
+    logInfo(vorgangsId, `Rechercheweg B Ende | dauer=${Date.now() - start}ms grund=nur_clientseitig_und_captcha`);
     return {
       verfuegbar: false,
       grund: 'nur_clientseitig_und_captcha',
@@ -763,7 +818,8 @@ async function wegBilstein(fahrzeugdaten, teilewunsch, signal, fort) {
     };
   }
 
-  const fundstellen = await rolleBilsteinAuswertung(text, url, fahrzeugdaten, teilewunsch, signal);
+  const fundstellen = await rolleBilsteinAuswertung(text, url, fahrzeugdaten, teilewunsch, signal, vorgangsId);
+  logInfo(vorgangsId, `Rechercheweg B Ende | dauer=${Date.now() - start}ms verfuegbar=true fundstellen=${fundstellen.length}`);
   return { verfuegbar: true, grund: '', url, fundstellen, seiten: [{ url, abgerufen: new Date().toISOString() }] };
 }
 
@@ -784,17 +840,24 @@ app.get('/api/health', (req, res) => {
 // Schritt 1: Fahrzeugdaten aus Bild / HSN+TSN
 app.post('/api/analyse', async (req, res) => {
   const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  const { image, imageMime, hsn, tsn } = req.body || {};
+  logInfo(vorgangsId, `POST /api/analyse eingegangen | bild=${Boolean(image)} hsn=${Boolean(hsn)} tsn=${Boolean(tsn)}`);
   try {
-    const { image, imageMime, hsn, tsn } = req.body || {};
     if (!process.env.NVIDIA_API_KEY) {
+      logErr(vorgangsId, 'POST /api/analyse abgelehnt | kein API-Schlüssel konfiguriert');
       return res.status(500).json({ fehler: 'Der Zugriff auf die KI ist derzeit nicht möglich (API-Schlüssel oder Berechtigung).', vorgangsId });
     }
     if (!image && !hsn && !tsn) {
+      logErr(vorgangsId, 'POST /api/analyse abgelehnt | keine Eingabedaten');
       return res.status(400).json({ fehler: 'Bitte ein Fahrzeugschein-Foto aufnehmen oder HSN/TSN eingeben.', vorgangsId });
     }
-    const daten = await rolleFahrzeugdaten({ image, imageMime, hsn, tsn }, null);
+    logInfo(vorgangsId, 'Schritt Fahrzeugdaten Start');
+    const daten = await rolleFahrzeugdaten({ image, imageMime, hsn, tsn }, null, vorgangsId);
+    logInfo(vorgangsId, `Schritt Fahrzeugdaten Ende | dauer=${Date.now() - start}ms fin_lesbar=${daten.fin_lesbar}`);
     res.json({ vorgangsId, fahrzeugdaten: daten });
   } catch (err) {
+    logErr(vorgangsId, `POST /api/analyse fehlgeschlagen | dauer=${Date.now() - start}ms grund=${uebersetzeFehler(err)}`);
     res.status(502).json({ fehler: uebersetzeFehler(err), vorgangsId });
   }
 });
@@ -802,18 +865,25 @@ app.post('/api/analyse', async (req, res) => {
 // Schritt 2: Teilewunsch prüfen
 app.post('/api/pruefen', async (req, res) => {
   const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  const { teilewunsch, fahrzeugdaten } = req.body || {};
+  logInfo(vorgangsId, `POST /api/pruefen eingegangen | teilewunsch_laenge=${String(teilewunsch || '').length} fahrzeugdaten=${Boolean(fahrzeugdaten)}`);
   try {
-    const { teilewunsch, fahrzeugdaten } = req.body || {};
     if (!teilewunsch || !String(teilewunsch).trim()) {
+      logErr(vorgangsId, 'POST /api/pruefen abgelehnt | kein Teilewunsch');
       return res.status(400).json({ fehler: 'Bitte gib zuerst deinen Teilewunsch ein.', vorgangsId });
     }
     if (!process.env.NVIDIA_API_KEY) {
+      logErr(vorgangsId, 'POST /api/pruefen abgelehnt | kein API-Schlüssel konfiguriert');
       return res.status(500).json({ fehler: 'Der Zugriff auf die KI ist derzeit nicht möglich (API-Schlüssel oder Berechtigung).', vorgangsId });
     }
-    const pruefung = await rolleTeilewunsch(String(teilewunsch), fahrzeugdaten || {}, null);
+    logInfo(vorgangsId, 'Schritt Teilewunsch-Prüfung Start');
+    const pruefung = await rolleTeilewunsch(String(teilewunsch), fahrzeugdaten || {}, null, vorgangsId);
+    logInfo(vorgangsId, `Schritt Teilewunsch-Prüfung Ende | dauer=${Date.now() - start}ms status=${pruefung.status}`);
     res.json({ vorgangsId, pruefung });
   } catch (err) {
     // Bei technischem Fehlschlag der strukturierten Prüfung:
+    logErr(vorgangsId, `POST /api/pruefen fehlgeschlagen | dauer=${Date.now() - start}ms grund=${uebersetzeFehler(err)} -> Fallback-Antwort`);
     res.json({
       vorgangsId,
       pruefung: {
@@ -831,7 +901,9 @@ app.post('/api/pruefen', async (req, res) => {
 // Schritt 3: Recherche (SSE-Stream über POST, mit Abbruch bei Verbindungsende)
 app.post('/api/recherche', async (req, res) => {
   const vorgangsId = neueVorgangsId();
+  const start = Date.now();
   const { fahrzeugdaten, teilewunsch, klareungsrunden } = req.body || {};
+  logInfo(vorgangsId, `POST /api/recherche eingegangen | teilewunsch_laenge=${String(teilewunsch || '').length} fahrzeugdaten=${Boolean(fahrzeugdaten)} klareungsrunden=${Number(klareungsrunden) || 0}`);
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -844,7 +916,10 @@ app.post('/api/recherche', async (req, res) => {
   // Abbruch nur, wenn die Antwortverbindung tatsächlich endet (Client-Disconnect),
   // nicht schon beim vollständigen Lesen des Anfrage-Bodys.
   res.on('close', () => {
-    if (!beendet && !res.writableEnded) ctrl.abort(new Error('abgebrochen'));
+    if (!beendet && !res.writableEnded) {
+      logErr(vorgangsId, 'Verbindung durch den Client beendet – Vorgang wird abgebrochen');
+      ctrl.abort(new Error('abgebrochen'));
+    }
   });
 
   const sende = (ereignis, daten) => {
@@ -853,14 +928,28 @@ app.post('/api/recherche', async (req, res) => {
   };
   const fort = (meldung) => sende('fortschritt', { vorgangsId, meldung });
 
-  const gesamtTimer = setTimeout(() => ctrl.abort(new Error('timeout')), LIMITS.gesamtMs);
+  const gesamtTimer = setTimeout(() => {
+    logErr(vorgangsId, `Gesamtzeitlimit erreicht (${LIMITS.gesamtMs}ms) – laufende Aufrufe werden abgebrochen`);
+    ctrl.abort(new Error('timeout'));
+  }, LIMITS.gesamtMs);
+  // Notausgang: beendet den Stream garantiert, falls ein Aufruf nicht reagiert.
+  const notausTimer = setTimeout(() => {
+    if (beendet) return;
+    logErr(vorgangsId, `Notausgang nach ${LIMITS.gesamtMs + 5000}ms – Antwort wird zwangsweise beendet`);
+    sende('fehler', { fehler: 'Zeitüberschreitung. Bitte erneut versuchen.', vorgangsId });
+    beendet = true;
+    clearTimeout(gesamtTimer);
+    res.end();
+  }, LIMITS.gesamtMs + 5000);
 
   try {
     if (!process.env.NVIDIA_API_KEY) {
+      logErr(vorgangsId, 'POST /api/recherche abgelehnt | kein API-Schlüssel konfiguriert');
       sende('fehler', { fehler: 'Der Zugriff auf die KI ist derzeit nicht möglich.', vorgangsId });
       return res.end();
     }
     if (!teilewunsch || !String(teilewunsch).trim()) {
+      logErr(vorgangsId, 'POST /api/recherche abgelehnt | kein Teilewunsch');
       sende('fehler', { fehler: 'Kein Teilewunsch übergeben.', vorgangsId });
       return res.end();
     }
@@ -868,34 +957,46 @@ app.post('/api/recherche', async (req, res) => {
     sende('start', { vorgangsId });
 
     // Rechercheplanung
-    const plan = await rolleRechercheplan(fahrzeugdaten || {}, String(teilewunsch), ctrl.signal).catch(() => ({
+    const planStart = Date.now();
+    logInfo(vorgangsId, 'Schritt Rechercheplanung Start');
+    const plan = await rolleRechercheplan(fahrzeugdaten || {}, String(teilewunsch), ctrl.signal, vorgangsId).catch(() => ({
       suchbegriffe: [String(teilewunsch)],
       teilart: '',
       position: '',
     }));
+    logInfo(vorgangsId, `Schritt Rechercheplanung Ende | dauer=${Date.now() - planStart}ms suchbegriffe=${plan.suchbegriffe.length}`);
 
     // Weg A und Weg B parallel
     const pfadLimitSignal = () => ctrl.signal;
     const [wegA, wegB] = await Promise.all([
-      wegAllgemeineWebrecherche(fahrzeugdaten || {}, String(teilewunsch), plan, pfadLimitSignal(), fort).catch((e) => ({
-        verfuegbar: false,
-        grund: 'technischer_fehler',
-        fundstellen: [],
-        seiten: [],
-        suchbegriffe: [],
-        anbieter: SUCHANBIETER,
-      })),
-      wegBilstein(fahrzeugdaten || {}, String(teilewunsch), pfadLimitSignal(), fort).catch(() => ({
-        verfuegbar: false,
-        grund: 'technischer_fehler',
-        fundstellen: [],
-        seiten: [],
-      })),
+      wegAllgemeineWebrecherche(fahrzeugdaten || {}, String(teilewunsch), plan, pfadLimitSignal(), fort, vorgangsId).catch((e) => {
+        logErr(vorgangsId, `Rechercheweg A fehlgeschlagen | grund=${uebersetzeFehler(e)}`);
+        return {
+          verfuegbar: false,
+          grund: 'technischer_fehler',
+          fundstellen: [],
+          seiten: [],
+          suchbegriffe: [],
+          anbieter: SUCHANBIETER,
+        };
+      }),
+      wegBilstein(fahrzeugdaten || {}, String(teilewunsch), pfadLimitSignal(), fort, vorgangsId).catch((e) => {
+        logErr(vorgangsId, `Rechercheweg B fehlgeschlagen | grund=${uebersetzeFehler(e)}`);
+        return {
+          verfuegbar: false,
+          grund: 'technischer_fehler',
+          fundstellen: [],
+          seiten: [],
+        };
+      }),
     ]);
+    logInfo(vorgangsId, `Recherchewege Ende | wegA(verfuegbar=${wegA.verfuegbar} seiten=${wegA.seiten.length} fundstellen=${wegA.fundstellen.length}) wegB(verfuegbar=${wegB.verfuegbar} grund=${wegB.grund || '-'} fundstellen=${wegB.fundstellen.length})`);
 
     fort('Ergebnis wird geprüft');
 
     const alleOffen = ctrl.signal.aborted;
+    const abschlussStart = Date.now();
+    logInfo(vorgangsId, 'Schritt Abschlussprüfung Start');
     const abschluss = await rolleBelegpruefung(
       {
         fahrzeugdaten: fahrzeugdaten || {},
@@ -906,8 +1007,10 @@ app.post('/api/recherche', async (req, res) => {
         wegB,
         hinweis: alleOffen ? 'Laufzeit überschritten – nur Teilergebnisse vorhanden.' : '',
       },
-      ctrl.signal
+      ctrl.signal,
+      vorgangsId
     ).catch(() => null);
+    logInfo(vorgangsId, `Schritt Abschlussprüfung Ende | dauer=${Date.now() - abschlussStart}ms ergebnis=${abschluss ? 'ok' : 'fehlgeschlagen'}`);
 
     const pruef = abschluss || {
       ergebnisstatus: 'recherche_technisch_fehlgeschlagen',
@@ -926,6 +1029,8 @@ app.post('/api/recherche', async (req, res) => {
       pruef.ergebnisstatus = 'recherche_teilweise_nicht_verfuegbar';
     }
 
+    logInfo(vorgangsId, `Abschlussstatus=${pruef.ergebnisstatus} oe_kandidaten=${pruef.oe_kandidaten.length} zubehoerartikel=${pruef.zubehoerartikel.length} quellen=${pruef.quellen.length} abgebrochen=${alleOffen}`);
+
     sende('ergebnis', {
       vorgangsId,
       abgebrochen: alleOffen,
@@ -939,9 +1044,12 @@ app.post('/api/recherche', async (req, res) => {
       },
     });
   } catch (err) {
+    logErr(vorgangsId, `POST /api/recherche fehlgeschlagen | grund=${uebersetzeFehler(err)}`);
     sende('fehler', { fehler: uebersetzeFehler(err), vorgangsId });
   } finally {
     clearTimeout(gesamtTimer);
+    clearTimeout(notausTimer);
+    logInfo(vorgangsId, `POST /api/recherche Ende | gesamt=${Date.now() - start}ms abgebrochen=${ctrl.signal.aborted} limit=${LIMITS.gesamtMs}ms`);
     beendet = true;
     res.end();
   }

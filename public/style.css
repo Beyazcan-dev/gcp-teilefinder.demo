@@ -1180,6 +1180,15 @@ body {
   margin-top: 4px;
 }
 
+/* ===== Fußzeile ===== */
+.app-footer {
+  margin-top: 28px;
+  text-align: center;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
 /* ===== Reduzierte Bewegung ===== */
 @media (prefers-reduced-motion: reduce) {
   .orb {
