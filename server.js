@@ -15,17 +15,324 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-const PORT = process.env.PORT || 3000;
-const MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
-const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+/* ============================================================
+   Konfiguration (ausschließlich serverseitig)
+   ============================================================ */
 
-// API-Schlüssel wird NUR hier serverseitig gelesen.
+const PORT = process.env.PORT || 3000;
+const NVIDIA_BASE_URL = process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1';
+
+// Modellrollen – über Umgebungsvariablen konfigurierbar.
+// OCR/Extraktion, Teilewunsch-Prüfung, Rechercheplanung, Bilstein-Auswertung, Abschlussprüfung.
+const MODELLE = {
+  ocr: process.env.NVIDIA_MODEL_OCR || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  pruefung: process.env.NVIDIA_MODEL_VALIDATE || 'meta/muse-glimmer-30b',
+  planung: process.env.NVIDIA_MODEL_PLAN || 'meta/muse-glimmer-30b',
+  bilstein: process.env.NVIDIA_MODEL_BILSTEIN || 'meta/muse-glimmer-30b',
+  pruefer: process.env.NVIDIA_MODEL_CHECK || 'meta/muse-glimmer-30b',
+};
+
+const SUCHANBIETER = (process.env.SEARCH_PROVIDER || 'duckduckgo').toLowerCase();
+const BILSTEIN_AKTIV = process.env.BILSTEIN_ENABLED !== 'false';
+
+// Laufzeit- und Mengenlimits (Millisekunden bzw. Anzahl).
+// Startwerte sind konfigurierbar. Die verfügbaren NVIDIA-Reasoning-Modelle
+// antworten real in etwa 25-50 s, daher sind die Vorgaben entsprechend gesetzt.
+const LIMITS = {
+  ocrMs: Number(process.env.LIMIT_OCR_MS) || 90000,
+  pruefungMs: Number(process.env.LIMIT_PRUEFUNG_MS) || 60000,
+  recherchePfadMs: Number(process.env.LIMIT_RECHERCHE_PFAD_MS) || 120000,
+  abschlussMs: Number(process.env.LIMIT_ABSCHLUSS_MS) || 90000,
+  gesamtMs: Number(process.env.LIMIT_GESAMT_MS) || 300000,
+  maxSuchanfragenProPfad: 3,
+  maxProduktseitenProPfad: 5,
+  maxKonfliktRecherchen: 1,
+  maxKonfliktSuchanfragen: 2,
+  maxKlareungsrunden: 3,
+};
+
 const openai = new OpenAI({
   apiKey: process.env.NVIDIA_API_KEY,
   baseURL: NVIDIA_BASE_URL,
 });
 
-const SYSTEM_PROMPT = `Du bist der interne Teileassistent von GCP.
+/* ============================================================
+   Basis-Hilfsfunktionen
+   ============================================================ */
+
+let vorgangsZaehler = 0;
+function neueVorgangsId() {
+  vorgangsZaehler += 1;
+  return `v${Date.now().toString(36)}-${vorgangsZaehler}`;
+}
+
+// Erzeugt einen Abbruch-Signal, das bei Zeitüberschreitung oder externem Abbruch auslöst.
+function mitZeitlimit(signal, ms) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(new Error('timeout')), ms);
+  const onAbort = () => ctrl.abort(new Error('abgebrochen'));
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  return {
+    signal: ctrl.signal,
+    fertig: () => {
+      clearTimeout(t);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+// Modellaufruf mit Zeitlimit und maximal einem Wiederholungsversuch bei 429/5xx.
+async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, ms = 30000, json = true }) {
+  const aufruf = async () => {
+    const limit = mitZeitlimit(signal, ms);
+    try {
+      const messages = [];
+      if (system) messages.push({ role: 'system', content: system });
+      messages.push({ role: 'user', content: inhalt });
+      const res = await openai.chat.completions.create(
+        {
+          model: modell,
+          messages,
+          max_tokens: maxTokens,
+          temperature: 0.1,
+        },
+        { signal: limit.signal }
+      );
+      const nachricht = res?.choices?.[0]?.message || {};
+      // Reasoning-Modelle liefern teils nur reasoning_content.
+      return String(nachricht.content || nachricht.reasoning_content || '');
+    } finally {
+      limit.fertig();
+    }
+  };
+
+  try {
+    return await aufruf();
+  } catch (err) {
+    const status = err?.status || err?.response?.status || 0;
+    const message = String(err?.message || '');
+    const header = err?.headers?.['retry-after'] || err?.response?.headers?.['retry-after'];
+    // Genau ein Wiederholungsversuch bei Rate-Limit, Serverfehler oder Zeitüberschreitung.
+    const wiederholbar = status === 429 || status >= 500 || /aborted|timeout/i.test(message);
+    if (wiederholbar) {
+      const wartezeit = header ? Math.min(Number(header) * 1000 || 1000, 5000) : 1200;
+      await new Promise((r) => setTimeout(r, wartezeit));
+      return aufruf();
+    }
+    throw err;
+  }
+}
+
+// Robuste JSON-Extraktion aus Modellantworten.
+function jsonAusText(text) {
+  if (!text) return null;
+  let s = String(text).trim();
+  s = s.replace(/```(?:json)?/gi, '').trim();
+  const start = s.indexOf('{');
+  const ende = s.lastIndexOf('}');
+  if (start === -1 || ende === -1 || ende <= start) return null;
+  const kandidat = s.slice(start, ende + 1);
+  try {
+    return JSON.parse(kandidat);
+  } catch {
+    return null;
+  }
+}
+
+function sicherString(v) {
+  return v == null ? '' : String(v);
+}
+
+function sicherArray(v) {
+  if (Array.isArray(v)) return v.map(sicherString).filter((x) => x.trim().length > 0);
+  if (typeof v === 'string' && v.trim()) return [v.trim()];
+  return [];
+}
+
+function sicherBool(v) {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') return /^(true|ja|wahr|1)$/i.test(v.trim());
+  return false;
+}
+
+/* ============================================================
+   SSRF-Schutz und Seitenabruf
+   ============================================================ */
+
+function istErlaubteUrl(urlStr) {
+  let u;
+  try {
+    u = new URL(urlStr);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost')) return false;
+  if (host === 'metadata.google.internal') return false;
+  // Private und reservierte IPv4-Bereiche blockieren.
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 127 || a === 10 || a === 0) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+  }
+  if (host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')) return false;
+  return true;
+}
+
+async function holeSeite(url, signal, ms = 15000) {
+  if (!istErlaubteUrl(url)) {
+    return { ok: false, grund: 'nicht_erlaubt' };
+  }
+  const limit = mitZeitlimit(signal, ms);
+  try {
+    const res = await fetch(url, {
+      signal: limit.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'de-DE,de;q=0.9',
+      },
+    });
+    if (!res.ok) return { ok: false, grund: `http_${res.status}` };
+    const typ = res.headers.get('content-type') || '';
+    if (!typ.includes('html') && !typ.includes('text')) return { ok: false, grund: 'kein_html' };
+    const rohtext = await res.text();
+    return { ok: true, html: rohtext.slice(0, 400000) };
+  } catch (err) {
+    const abgebrochen = err?.message === 'abgebrochen' || limit.signal.aborted;
+    return { ok: false, grund: abgebrochen ? 'abgebrochen' : 'netzwerkfehler' };
+  } finally {
+    limit.fertig();
+  }
+}
+
+function htmlZuText(html) {
+  return String(html)
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/* ============================================================
+   Suchadapter (echte Websuche – keine Simulation)
+   ============================================================ */
+
+function dekodiereDuckUrl(href) {
+  if (!href) return '';
+  try {
+    let h = href;
+    if (h.startsWith('//')) h = 'https:' + h;
+    const u = new URL(h);
+    const ziel = u.searchParams.get('uddg');
+    if (ziel) return decodeURIComponent(ziel);
+    return h;
+  } catch {
+    return '';
+  }
+}
+
+async function sucheDuckDuckGo(query, signal) {
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+  const seite = await holeSeite(url, signal, 15000);
+  if (!seite.ok) return { ok: false, grund: seite.grund, treffer: [] };
+  const html = seite.html;
+  const treffer = [];
+  const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html)) && treffer.length < 8) {
+    const ziel = dekodiereDuckUrl(m[1]);
+    const titel = htmlZuText(m[2]);
+    if (ziel && titel) treffer.push({ titel, url: ziel, snippet: '' });
+  }
+  // Snippets ergänzen.
+  const sre = /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi;
+  let si = 0;
+  let sm;
+  while ((sm = sre.exec(html)) && si < treffer.length) {
+    treffer[si].snippet = htmlZuText(sm[1]);
+    si += 1;
+  }
+  return { ok: true, treffer };
+}
+
+async function sucheBrave(query, signal) {
+  const key = process.env.BRAVE_API_KEY;
+  if (!key) return { ok: false, grund: 'nicht_konfiguriert', treffer: [] };
+  const limit = mitZeitlimit(signal, 15000);
+  try {
+    const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=8`, {
+      signal: limit.signal,
+      headers: { Accept: 'application/json', 'X-Subscription-Token': key },
+    });
+    if (!res.ok) return { ok: false, grund: `http_${res.status}`, treffer: [] };
+    const data = await res.json();
+    const treffer = (data?.web?.results || []).map((r) => ({
+      titel: sicherString(r.title),
+      url: sicherString(r.url),
+      snippet: htmlZuText(sicherString(r.description)),
+    }));
+    return { ok: true, treffer };
+  } catch {
+    return { ok: false, grund: 'netzwerkfehler', treffer: [] };
+  } finally {
+    limit.fertig();
+  }
+}
+
+async function sucheTavily(query, signal) {
+  const key = process.env.TAVILY_API_KEY;
+  if (!key) return { ok: false, grund: 'nicht_konfiguriert', treffer: [] };
+  const limit = mitZeitlimit(signal, 15000);
+  try {
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      signal: limit.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: key, query, max_results: 8, search_depth: 'basic' }),
+    });
+    if (!res.ok) return { ok: false, grund: `http_${res.status}`, treffer: [] };
+    const data = await res.json();
+    const treffer = (data?.results || []).map((r) => ({
+      titel: sicherString(r.title),
+      url: sicherString(r.url),
+      snippet: htmlZuText(sicherString(r.content)).slice(0, 400),
+    }));
+    return { ok: true, treffer };
+  } catch {
+    return { ok: false, grund: 'netzwerkfehler', treffer: [] };
+  } finally {
+    limit.fertig();
+  }
+}
+
+async function websuche(query, signal) {
+  if (SUCHANBIETER === 'brave') return { anbieter: 'brave', ...(await sucheBrave(query, signal)) };
+  if (SUCHANBIETER === 'tavily') return { anbieter: 'tavily', ...(await sucheTavily(query, signal)) };
+  return { anbieter: 'duckduckgo', ...(await sucheDuckDuckGo(query, signal)) };
+}
+
+/* ============================================================
+   Modellrollen
+   ============================================================ */
+
+const SYSTEM_GCP = `Du bist der interne Teileassistent von GCP.
 Übersetze Kundensprache in Fachbegriffe und nenne den nächsten Katalogschritt.
 Unterscheide: Kunde meint, Katalog zeigt, zum Bestellen verwenden.
 HSN ohne TSN, Modellname ohne Motorcode und FIN ohne Bauteilprüfung reichen nicht.
@@ -33,183 +340,628 @@ Links/rechts, innen/außen und vorne/hinten nur abfragen, wenn sie die Teilenumm
 Bei mehreren Varianten keine stillschweigende Auswahl treffen.
 Keine OEM-Nummer erfinden.
 Keine Passformzusage ohne Katalogbeleg.
-Wenn der Nutzer nur fragt, „wo klicke ich?“, antworte mit dem nächsten Katalogschritt.
+Wenn der Nutzer nur fragt, „wo klicke ich?", antworte mit dem nächsten Katalogschritt.
 NML bedeutet: alte Nummer merken, aktuelle Nachfolgenummer zum Suchen verwenden.
 „Siehe Bildtafel" ist ein Verweis, kein fehlendes Teil.
 Mehrere Nummern können Alternativen statt benötigter Menge sein.
 Importfahrzeuge können im Katalog fehlen. Dann nicht raten.
 
-Antworte NUR als JSON-Objekt (kein Markdown, kein Text davor oder danach) mit folgenden Feldern:
-fin, fin_unsicher, hsn, tsn, hersteller, erstzulassung,
-teil_vermutung, fehlende_angabe, katalog_suchbegriffe,
-nicht_anklicken, status, oem_alt, oem_aktuell, austausch,
-aftermarket, risiken, naechster_schritt, kundenantwort.
+Gib ausschließlich das verlangte JSON-Objekt zurück. Kein Markdown, kein Text davor oder danach.`;
 
-Typen:
-- fin, hsn, tsn, hersteller, erstzulassung, teil_vermutung, nicht_anklicken, naechster_schritt, kundenantwort: string
-- fin_unsicher: boolean
-- fehlende_angabe, katalog_suchbegriffe, oem_alt, oem_aktuell, austausch, aftermarket, risiken: array of strings
-- status: genau einer von "katalogbestaetigt", "recherchenkandidat", "klaerung_noetig", "nicht_gefunden"
+// Rolle 1: OCR / Fahrzeugdatenextraktion
+async function rolleFahrzeugdaten({ image, imageMime, hsn, tsn }, signal) {
+  const text = `Extrahiere die Fahrzeugdaten aus dem beigefügten Fahrzeugschein-Bild (falls vorhanden).
+Manuell vom Nutzer eingegebene, bereits bestätigte Werte:
+HSN: ${hsn || '(keine)'}
+TSN: ${tsn || '(keine)'}
 
-Regeln:
-- Keine OEM-Nummer erfinden. Ohne Katalogbeleg ist der Status höchstens "recherchenkandidat".
-- FIN immer zur Bestätigung anzeigen; unsichere Zeichen im Fahrzeugschein als unsicher markieren (fin_unsicher: true).
-- Bei mehreren Fahrzeug- oder Teilevarianten nachfragen statt eine stillschweigend auszuwählen.
-- Internet- oder Modellvermutungen höchstens als "recherchenkandidat" markieren.
-- Keine Passformzusage ohne Katalogbeleg.`;
+Erfinde keine Werte. Ergänze unlesbare Zeichen nicht durch Raten.
+Setze Erstzulassung nicht mit dem Produktionsdatum gleich.
+Übernimm manuell eingegebene HSN/TSN unverändert.
 
-const ALLOWED_STATUSES = ['katalogbestaetigt', 'recherchenkandidat', 'klaerung_noetig', 'nicht_gefunden'];
-const ARRAY_FIELDS = ['fehlende_angabe', 'katalog_suchbegriffe', 'nicht_anklicken', 'oem_alt', 'oem_aktuell', 'austausch', 'aftermarket', 'risiken'];
-const STRING_FIELDS = ['fin', 'hsn', 'tsn', 'hersteller', 'erstzulassung', 'teil_vermutung', 'naechster_schritt', 'kundenantwort'];
+Antworte NUR mit JSON in dieser Form:
+{
+  "fin": "",
+  "fin_unsicher": false,
+  "fin_lesbar": false,
+  "hsn": "",
+  "tsn": "",
+  "hersteller": "",
+  "fahrzeugtyp": "",
+  "erstzulassung": "",
+  "kraftstoff": "",
+  "leistung": "",
+  "hubraum": "",
+  "unsichere_werte": []
+}`;
 
-app.post('/api/suchen', async (req, res) => {
-  try {
-    const { image, imageMime, teilewunsch, hsn, tsn } = req.body || {};
-
-    if (!teilewunsch || String(teilewunsch).trim().length === 0) {
-      return res.status(400).json({
-        fehler: 'Bitte gib zuerst deinen Teilewunsch ein (z. B. „Achsmanschette außen vorne“).',
-      });
-    }
-
-    if (!process.env.NVIDIA_API_KEY) {
-      return res.status(500).json({
-        fehler: 'Der Zugriff auf die KI ist derzeit nicht möglich (API-Schlüssel oder Berechtigung). Bitte den Administrator prüfen.',
-      });
-    }
-
-    // Manuell eingegebene KBA-Daten (werden als bestätigt behandelt).
-    const manualHsn = hsn ? String(hsn).trim().toUpperCase() : '';
-    const manualTsn = tsn ? String(tsn).trim().toUpperCase() : '';
-    const manualLines = [];
-    if (manualHsn) manualLines.push(`HSN (vom Nutzer bestätigt): ${manualHsn}`);
-    if (manualTsn) manualLines.push(`TSN (vom Nutzer bestätigt): ${manualTsn}`);
-
-    // Fahrzeugscheinfoto als Base64-Data-URL (nur vom Backend an NVIDIA gesendet).
-    const userContent = [];
-    if (image && typeof image === 'string' && image.length > 0) {
-      const mime = imageMime && /^image\/[a-z]+$/i.test(imageMime) ? imageMime : 'image/jpeg';
-      userContent.push({
-        type: 'image_url',
-        image_url: { url: `data:${mime};base64,${image}` },
-      });
-    }
-    const manualBlock = manualLines.length > 0
-      ? `\nManuell vom Nutzer eingegebene KBA-Daten (nicht als fehlend markieren, übernimm sie in hsn/tsn):\n${manualLines.join('\n')}\n`
-      : '';
-    userContent.push({
-      type: 'text',
-      text: `Fahrzeugschein wurde als Bild bereitgestellt (falls vorhanden).${manualBlock}\nTeilewunsch des Kunden: ${teilewunsch}\n\nAnalysiere den Fahrzeugschein und beantworte den Teilewunsch. Gib NUR das verlangte JSON-Objekt zurück.`,
-    });
-
-    const response = await callWithRetry(() =>
-      openai.chat.completions.create({
-        model: MODEL,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userContent },
-        ],
-        max_tokens: 1024,
-        temperature: 0.1,
-      })
-    );
-
-    const raw = response?.choices?.[0]?.message?.content;
-    if (!raw) {
-      return res.status(502).json({
-        fehler: 'Antwort konnte nicht ausgewertet werden.',
-      });
-    }
-
-    // Markdown-Code-Fences entfernen, falls das Modell sie mitsendet.
-    let cleaned = String(raw).replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
-
-    let daten;
-    try {
-      daten = JSON.parse(cleaned);
-    } catch {
-      // Fallback: erstes JSON-Objekt im Text extrahieren.
-      const match = cleaned.match(/\{[\s\S]*\}/);
-      if (match) {
-        try {
-          daten = JSON.parse(match[0]);
-        } catch {
-          return res.status(502).json({ fehler: 'Antwort konnte nicht ausgewertet werden.' });
-        }
-      } else {
-        return res.status(502).json({ fehler: 'Antwort konnte nicht ausgewertet werden.' });
-      }
-    }
-
-    if (!daten || typeof daten !== 'object') {
-      return res.status(502).json({ fehler: 'Antwort konnte nicht ausgewertet werden.' });
-    }
-
-    // Status absichern.
-    if (!ALLOWED_STATUSES.includes(daten.status)) {
-      daten.status = 'klaerung_noetig';
-    }
-
-    // Array-Felder normalisieren.
-    for (const feld of ARRAY_FIELDS) {
-      if (Array.isArray(daten[feld])) {
-        daten[feld] = daten[feld].filter((x) => String(x || '').trim().length > 0);
-      } else if (typeof daten[feld] === 'string' && daten[feld].trim()) {
-        daten[feld] = [daten[feld]];
-      } else {
-        daten[feld] = [];
-      }
-    }
-
-    // String-Felder auf String sichern.
-    for (const feld of STRING_FIELDS) {
-      daten[feld] = daten[feld] ? String(daten[feld]) : '';
-    }
-    daten.fin_unsicher = Boolean(daten.fin_unsicher);
-
-    // Manuell eingegebene KBA-Daten als bestätigt übernehmen, falls das Modell sie leer lässt.
-    if (manualHsn && !daten.hsn) daten.hsn = manualHsn;
-    if (manualTsn && !daten.tsn) daten.tsn = manualTsn;
-
-    res.json(daten);
-  } catch (err) {
-    // Kein Stacktrace, keine Modell-URLs, niemals der API-Schlüssel.
-    const status = err?.status || err?.response?.status || 0;
-    const message = err && err.message ? String(err.message) : '';
-    let fehler = 'NVIDIA ist gerade nicht erreichbar. Bitte später erneut versuchen.';
-
-    if (status === 401 || status === 403) {
-      fehler = 'NVIDIA-Schlüssel ungültig oder keine Berechtigung.';
-    } else if (status === 402 || message.includes('credit') || message.includes('insufficient')) {
-      fehler = 'NVIDIA-Kontingent aufgebraucht.';
-    } else if (status === 429) {
-      fehler = 'NVIDIA-Limit erreicht. Bitte später erneut versuchen.';
-    } else if (status >= 500) {
-      fehler = 'NVIDIA ist gerade nicht erreichbar. Bitte später erneut versuchen.';
-    }
-
-    res.status(500).json({ fehler });
+  const inhalt = [{ type: 'text', text }];
+  if (image) {
+    const mime = imageMime && /^image\/[a-z0-9.+-]+$/i.test(imageMime) ? imageMime : 'image/jpeg';
+    inhalt.unshift({ type: 'image_url', image_url: { url: `data:${mime};base64,${image}` } });
   }
-});
 
-// Wiederhole 5xx-/Erreichbarkeitsfehler bis zu 2 Mal mit kurzer Pause.
-async function callWithRetry(fn, retries = 2) {
-  try {
-    return await fn();
-  } catch (err) {
-    const status = err?.status || err?.response?.status || 0;
-    if (status >= 500 && retries > 0) {
-      await new Promise((r) => setTimeout(r, 1500));
-      return callWithRetry(fn, retries - 1);
-    }
-    throw err;
-  }
+  const antwort = await modellAufruf({
+    modell: MODELLE.ocr,
+    system: SYSTEM_GCP,
+    inhalt,
+    maxTokens: 4000,
+    signal,
+    ms: LIMITS.ocrMs,
+  });
+
+  const d = jsonAusText(antwort) || {};
+  const fin = sicherString(d.fin).trim();
+  const finLesbar = sicherBool(d.fin_lesbar) && fin.length > 0;
+  return {
+    fin: finLesbar ? fin : '',
+    fin_unsicher: finLesbar ? sicherBool(d.fin_unsicher) : false,
+    fin_lesbar: finLesbar,
+    hsn: sicherString(d.hsn).trim() || hsn || '',
+    tsn: sicherString(d.tsn).trim() || tsn || '',
+    hersteller: sicherString(d.hersteller).trim(),
+    fahrzeugtyp: sicherString(d.fahrzeugtyp).trim(),
+    erstzulassung: sicherString(d.erstzulassung).trim(),
+    kraftstoff: sicherString(d.kraftstoff).trim(),
+    leistung: sicherString(d.leistung).trim(),
+    hubraum: sicherString(d.hubraum).trim(),
+    unsichere_werte: sicherArray(d.unsichere_werte),
+  };
 }
 
-// Gesundheitscheck
+// Rolle 2: Prüfung des Teilewunsches
+async function rolleTeilewunsch(teilewunsch, fahrzeugdaten, signal) {
+  const text = `Prüfe den folgenden Teilewunsch eines Kunden. Du recherchierst NICHT selbst.
+
+Teilewunsch: "${teilewunsch}"
+Bekannte Fahrzeugdaten: ${JSON.stringify({
+    hsn: fahrzeugdaten?.hsn || '',
+    tsn: fahrzeugdaten?.tsn || '',
+    hersteller: fahrzeugdaten?.hersteller || '',
+    fahrzeugtyp: fahrzeugdaten?.fahrzeugtyp || '',
+  })}
+
+Akzeptiere übliche Schreibfehler und umgangssprachliche Begriffe, wenn die Bedeutung eindeutig ist.
+Frage keine Angaben ab, die für das konkrete Teil nicht erforderlich sind oder aus den bekannten Daten hervorgehen.
+
+Beispiele:
+- "Bremse vorn" -> clarification_required, Frage: "Benötigen Sie Bremsbeläge, Bremsscheiben oder ein anderes Bremsteil?"
+- "Koppelstange" -> falls Achse nötig: "Benötigen Sie die Koppelstange für vorne oder hinten?"
+- "Achsmanschette vorne" -> falls nötig: "Benötigen Sie die Manschette radseitig oder getriebeseitig?"
+
+Antworte NUR mit JSON:
+{
+  "status": "valid" | "clarification_required" | "invalid",
+  "normalized_part": "",
+  "position": "",
+  "missing_fields": [],
+  "question": ""
+}`;
+
+  const antwort = await modellAufruf({
+    modell: MODELLE.pruefung,
+    system: SYSTEM_GCP,
+    inhalt: text,
+    maxTokens: 1500,
+    signal,
+    ms: LIMITS.pruefungMs,
+  });
+
+  const d = jsonAusText(antwort);
+  if (!d) {
+    return {
+      status: 'invalid',
+      normalized_part: '',
+      position: '',
+      missing_fields: [],
+      question: '',
+      fehler: 'Ungenaue Eingabe. Bitte beschreiben Sie das benötigte Teil genauer.',
+    };
+  }
+  const status = ['valid', 'clarification_required', 'invalid'].includes(d.status) ? d.status : 'clarification_required';
+  return {
+    status,
+    normalized_part: sicherString(d.normalized_part).trim(),
+    position: sicherString(d.position).trim(),
+    missing_fields: sicherArray(d.missing_fields),
+    question: sicherString(d.question).trim(),
+  };
+}
+
+// Rolle 3: Planung der allgemeinen Webrecherche
+async function rolleRechercheplan(fahrzeugdaten, teilewunsch, signal) {
+  const text = `Erstelle Suchbegriffe für eine allgemeine Web-Recherche nach einem Ersatzteil.
+
+Fahrzeugdaten: ${JSON.stringify({
+    fin: fahrzeugdaten?.fin || '',
+    hsn: fahrzeugdaten?.hsn || '',
+    tsn: fahrzeugdaten?.tsn || '',
+    hersteller: fahrzeugdaten?.hersteller || '',
+    fahrzeugtyp: fahrzeugdaten?.fahrzeugtyp || '',
+    erstzulassung: fahrzeugdaten?.erstzulassung || '',
+  })}
+Teilewunsch: "${teilewunsch}"
+
+Bevorzuge offizielle Herstellerkataloge und nachvollziehbare Produktquellen.
+Erfinde keine Nummern.
+
+Antworte NUR mit JSON:
+{
+  "suchbegriffe": ["...", "..."],
+  "teilart": "",
+  "position": ""
+}
+Maximal 3 Suchbegriffe.`;
+
+  const antwort = await modellAufruf({
+    modell: MODELLE.planung,
+    system: SYSTEM_GCP,
+    inhalt: text,
+    maxTokens: 1500,
+    signal,
+    ms: LIMITS.pruefungMs,
+  });
+  const d = jsonAusText(antwort) || {};
+  return {
+    suchbegriffe: sicherArray(d.suchbegriffe).slice(0, LIMITS.maxSuchanfragenProPfad),
+    teilart: sicherString(d.teilart).trim(),
+    position: sicherString(d.position).trim(),
+  };
+}
+
+// Rolle 3b: Extraktion aus tatsächlich abgerufenen Seiteninhalten
+async function rolleFundstellenExtrahieren(seiten, fahrzeugdaten, teilewunsch, signal) {
+  if (!seiten.length) return [];
+  const kompakt = seiten.map((s, i) => ({
+    nr: i + 1,
+    url: s.url,
+    abgerufen: s.abgerufen,
+    text: s.text.slice(0, 6000),
+  }));
+
+  const text = `Extrahiere aus den folgenden tatsächlich abgerufenen Webseiten-Texten Angaben zu einem Ersatzteil.
+
+Fahrzeugdaten: ${JSON.stringify({ hsn: fahrzeugdaten?.hsn || '', tsn: fahrzeugdaten?.tsn || '', hersteller: fahrzeugdaten?.hersteller || '', fahrzeugtyp: fahrzeugdaten?.fahrzeugtyp || '' })}
+Teilewunsch: "${teilewunsch}"
+
+Seiten:
+${JSON.stringify(kompakt)}
+
+Wichtig:
+- Verwende ausschließlich Angaben, die im Text tatsächlich vorkommen.
+- Erfinde keine Nummern. Wenn nichts belegt ist, gib leere Arrays zurück.
+- Eine reine Nennung im Seitentext beweist keine Fahrzeugzuordnung; markiere das über "einschraenkungen".
+
+Antworte NUR mit JSON:
+{
+  "fundstellen": [
+    {
+      "quelle_url": "",
+      "marke": "",
+      "artikelnummer": "",
+      "oe_referenzen": [],
+      "fahrzeugzuordnung": "",
+      "position": "",
+      "einschraenkungen": []
+    }
+  ]
+}`;
+
+  const antwort = await modellAufruf({
+    modell: MODELLE.planung,
+    system: SYSTEM_GCP,
+    inhalt: text,
+    maxTokens: 3000,
+    signal,
+    ms: LIMITS.recherchePfadMs,
+  });
+  const d = jsonAusText(antwort) || {};
+  const roh = Array.isArray(d.fundstellen) ? d.fundstellen : [];
+  return roh.slice(0, 20).map((f) => ({
+    quelle_url: sicherString(f.quelle_url),
+    marke: sicherString(f.marke),
+    artikelnummer: sicherString(f.artikelnummer),
+    oe_referenzen: sicherArray(f.oe_referenzen),
+    fahrzeugzuordnung: sicherString(f.fahrzeugzuordnung),
+    position: sicherString(f.position),
+    einschraenkungen: sicherArray(f.einschraenkungen),
+  }));
+}
+
+// Rolle 4: Auswertung der Bilstein-Recherche
+async function rolleBilsteinAuswertung(rohtext, url, fahrzeugdaten, teilewunsch, signal) {
+  const text = `Werte die folgende tatsächlich abgerufene Bilstein-/febi-PartsFinder-Seite aus.
+
+Quelle: ${url}
+Auszug: ${rohtext.slice(0, 8000)}
+
+Fahrzeugdaten: ${JSON.stringify({ hsn: fahrzeugdaten?.hsn || '', tsn: fahrzeugdaten?.tsn || '', hersteller: fahrzeugdaten?.hersteller || '' })}
+Teilewunsch: "${teilewunsch}"
+
+Verwende nur tatsächlich vorhandene Angaben. Erfinde keine Nummern.
+
+Antworte NUR mit JSON:
+{
+  "fundstellen": [
+    { "quelle_url": "", "marke": "", "artikelnummer": "", "oe_referenzen": [], "fahrzeugzuordnung": "", "position": "", "einschraenkungen": [] }
+  ]
+}`;
+
+  const antwort = await modellAufruf({
+    modell: MODELLE.bilstein,
+    system: SYSTEM_GCP,
+    inhalt: text,
+    maxTokens: 2500,
+    signal,
+    ms: LIMITS.recherchePfadMs,
+  });
+  const d = jsonAusText(antwort) || {};
+  const roh = Array.isArray(d.fundstellen) ? d.fundstellen : [];
+  return roh.map((f) => ({
+    quelle_url: sicherString(f.quelle_url) || url,
+    marke: sicherString(f.marke),
+    artikelnummer: sicherString(f.artikelnummer),
+    oe_referenzen: sicherArray(f.oe_referenzen),
+    fahrzeugzuordnung: sicherString(f.fahrzeugzuordnung),
+    position: sicherString(f.position),
+    einschraenkungen: sicherArray(f.einschraenkungen),
+  }));
+}
+
+// Rolle 5: Abschließende Belegprüfung
+async function rolleBelegpruefung(eingabe, signal) {
+  const text = `Führe die abschließende Belegprüfung durch. Du ergänzt KEINE Nummern aus Modellwissen.
+
+${JSON.stringify(eingabe, null, 0).slice(0, 24000)}
+
+Prüfkriterien:
+- Ist jede ausgegebene Nummer belegt?
+- Wurden OE-Nummern und Zubehörartikelnummern getrennt?
+- Passen Teileart und Einbauposition?
+- Gibt es ungeklärte Einschränkungen?
+- Beruhen vermeintlich unabhängige Treffer auf derselben Quelle?
+
+Keine erfundenen prozentualen Sicherheitswerte. Keine Kennzeichnung "garantiert passend".
+
+Mögliche Ergebnisstatus:
+- "belegter_recherchekandidat"
+- "mehrere_varianten"
+- "widerspruechliche_ergebnisse"
+- "kein_belegter_treffer"
+- "recherche_teilweise_nicht_verfuegbar"
+- "recherche_technisch_fehlgeschlagen"
+
+Antworte NUR mit JSON:
+{
+  "ergebnisstatus": "",
+  "ergebnisstatus_text": "",
+  "oe_kandidaten": [ { "nummer": "", "bezeichnung": "", "position": "", "belegt": false, "quellen": [] } ],
+  "zubehoerartikel": [ { "marke": "", "artikelnummer": "", "oe_referenzen": [], "position": "", "quellen": [] } ],
+  "quellen": [],
+  "offene_einschraenkungen": [],
+  "kundenantwort": "",
+  "naechster_schritt": ""
+}`;
+
+  const antwort = await modellAufruf({
+    modell: MODELLE.pruefer,
+    system: SYSTEM_GCP,
+    inhalt: text,
+    maxTokens: 3500,
+    signal,
+    ms: LIMITS.abschlussMs,
+  });
+  const d = jsonAusText(antwort) || {};
+  const erlaubte = [
+    'belegter_recherchekandidat',
+    'mehrere_varianten',
+    'widerspruechliche_ergebnisse',
+    'kein_belegter_treffer',
+    'recherche_teilweise_nicht_verfuegbar',
+    'recherche_technisch_fehlgeschlagen',
+  ];
+  const status = erlaubte.includes(d.ergebnisstatus) ? d.ergebnisstatus : 'kein_belegter_treffer';
+  return {
+    ergebnisstatus: status,
+    ergebnisstatus_text: sicherString(d.ergebnisstatus_text),
+    oe_kandidaten: Array.isArray(d.oe_kandidaten) ? d.oe_kandidaten : [],
+    zubehoerartikel: Array.isArray(d.zubehoerartikel) ? d.zubehoerartikel : [],
+    quellen: sicherArray(d.quellen),
+    offene_einschraenkungen: sicherArray(d.offene_einschraenkungen),
+    kundenantwort: sicherString(d.kundenantwort),
+    naechster_schritt: sicherString(d.naechster_schritt),
+  };
+}
+
+/* ============================================================
+   Recherchewege
+   ============================================================ */
+
+// Weg A: allgemeine Webrecherche
+async function wegAllgemeineWebrecherche(fahrzeugdaten, teilewunsch, plan, signal, fort) {
+  const ergebnis = { verfuegbar: true, grund: '', anbieter: SUCHANBIETER, suchbegriffe: [], fundstellen: [], seiten: [] };
+  const suchbegriffe = plan.suchbegriffe.length
+    ? plan.suchbegriffe
+    : [teilewunsch];
+  ergebnis.suchbegriffe = suchbegriffe.slice(0, LIMITS.maxSuchanfragenProPfad);
+
+  const alleTreffer = [];
+  for (const begriff of ergebnis.suchbegriffe) {
+    if (signal.aborted) break;
+    fort('Quellen werden durchsucht');
+    const suche = await websuche(begriff, signal);
+    if (!suche.ok) {
+      ergebnis.verfuegbar = false;
+      ergebnis.grund = suche.grund;
+      if (suche.grund === 'nicht_konfiguriert') {
+        return ergebnis;
+      }
+      continue;
+    }
+    alleTreffer.push(...suche.treffer);
+  }
+
+  if (!alleTreffer.length) {
+    if (ergebnis.verfuegbar) {
+      ergebnis.verfuegbar = false;
+      ergebnis.grund = 'keine_suchtreffer';
+    }
+    return ergebnis;
+  }
+
+  // Produktseiten tatsächlich abrufen (max. 5).
+  const gesehen = new Set();
+  const seitenTexte = [];
+  for (const t of alleTreffer) {
+    if (signal.aborted) break;
+    if (seitenTexte.length >= LIMITS.maxProduktseitenProPfad) break;
+    if (!t.url || gesehen.has(t.url)) continue;
+    gesehen.add(t.url);
+    const seite = await holeSeite(t.url, signal, 15000);
+    if (seite.ok) {
+      const text = htmlZuText(seite.html);
+      if (text.length > 200) {
+        seitenTexte.push({ url: t.url, titel: t.titel, abgerufen: new Date().toISOString(), text });
+      }
+    }
+  }
+  ergebnis.seiten = seitenTexte.map((s) => ({ url: s.url, titel: s.titel, abgerufen: s.abgerufen }));
+
+  if (!seitenTexte.length) {
+    ergebnis.verfuegbar = false;
+    ergebnis.grund = 'seiten_nicht_abrufbar';
+    return ergebnis;
+  }
+
+  fort('Referenznummern werden verglichen');
+  ergebnis.fundstellen = await rolleFundstellenExtrahieren(seitenTexte, fahrzeugdaten, teilewunsch, signal);
+  return ergebnis;
+}
+
+// Weg B: Bilstein PartsFinder
+async function wegBilstein(fahrzeugdaten, teilewunsch, signal, fort) {
+  if (!BILSTEIN_AKTIV) {
+    return { verfuegbar: false, grund: 'deaktiviert', url: 'https://partsfinder.bilsteingroup.com/de/index', fundstellen: [], seiten: [] };
+  }
+  fort('Quellen werden durchsucht');
+  const url = 'https://partsfinder.bilsteingroup.com/de/index';
+  const seite = await holeSeite(url, signal, 20000);
+  if (!seite.ok) {
+    return { verfuegbar: false, grund: seite.grund, url, fundstellen: [], seiten: [] };
+  }
+  const text = htmlZuText(seite.html);
+  // Die Seite ist eine clientseitig gerenderte Vue-Anwendung mit reCAPTCHA.
+  // Eine Suchabfrage ist damit ohne Umgehung von Schutzmaßnahmen nicht möglich.
+  const istSpa = /vue\.global|recaptcha|id="app"/i.test(seite.html);
+  if (istSpa && text.length < 3000) {
+    return {
+      verfuegbar: false,
+      grund: 'nur_clientseitig_und_captcha',
+      url,
+      fundstellen: [],
+      seiten: [],
+    };
+  }
+
+  const fundstellen = await rolleBilsteinAuswertung(text, url, fahrzeugdaten, teilewunsch, signal);
+  return { verfuegbar: true, grund: '', url, fundstellen, seiten: [{ url, abgerufen: new Date().toISOString() }] };
+}
+
+/* ============================================================
+   Routen
+   ============================================================ */
+
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true });
+  res.json({
+    ok: true,
+    modelle: MODELLE,
+    suchanbieter: SUCHANBIETER,
+    bilstein: BILSTEIN_AKTIV ? 'aktiv' : 'deaktiviert',
+    suchKonfiguriert: SUCHANBIETER === 'duckduckgo' ? true : Boolean(process.env.BRAVE_API_KEY || process.env.TAVILY_API_KEY),
+  });
 });
+
+// Schritt 1: Fahrzeugdaten aus Bild / HSN+TSN
+app.post('/api/analyse', async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  try {
+    const { image, imageMime, hsn, tsn } = req.body || {};
+    if (!process.env.NVIDIA_API_KEY) {
+      return res.status(500).json({ fehler: 'Der Zugriff auf die KI ist derzeit nicht möglich (API-Schlüssel oder Berechtigung).', vorgangsId });
+    }
+    if (!image && !hsn && !tsn) {
+      return res.status(400).json({ fehler: 'Bitte ein Fahrzeugschein-Foto aufnehmen oder HSN/TSN eingeben.', vorgangsId });
+    }
+    const daten = await rolleFahrzeugdaten({ image, imageMime, hsn, tsn }, null);
+    res.json({ vorgangsId, fahrzeugdaten: daten });
+  } catch (err) {
+    res.status(502).json({ fehler: uebersetzeFehler(err), vorgangsId });
+  }
+});
+
+// Schritt 2: Teilewunsch prüfen
+app.post('/api/pruefen', async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  try {
+    const { teilewunsch, fahrzeugdaten } = req.body || {};
+    if (!teilewunsch || !String(teilewunsch).trim()) {
+      return res.status(400).json({ fehler: 'Bitte gib zuerst deinen Teilewunsch ein.', vorgangsId });
+    }
+    if (!process.env.NVIDIA_API_KEY) {
+      return res.status(500).json({ fehler: 'Der Zugriff auf die KI ist derzeit nicht möglich (API-Schlüssel oder Berechtigung).', vorgangsId });
+    }
+    const pruefung = await rolleTeilewunsch(String(teilewunsch), fahrzeugdaten || {}, null);
+    res.json({ vorgangsId, pruefung });
+  } catch (err) {
+    // Bei technischem Fehlschlag der strukturierten Prüfung:
+    res.json({
+      vorgangsId,
+      pruefung: {
+        status: 'invalid',
+        normalized_part: '',
+        position: '',
+        missing_fields: [],
+        question: '',
+        fehler: 'Ungenaue Eingabe. Bitte beschreiben Sie das benötigte Teil genauer.',
+      },
+    });
+  }
+});
+
+// Schritt 3: Recherche (SSE-Stream über POST, mit Abbruch bei Verbindungsende)
+app.post('/api/recherche', async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const { fahrzeugdaten, teilewunsch, klareungsrunden } = req.body || {};
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const ctrl = new AbortController();
+  let beendet = false;
+  // Abbruch nur, wenn die Antwortverbindung tatsächlich endet (Client-Disconnect),
+  // nicht schon beim vollständigen Lesen des Anfrage-Bodys.
+  res.on('close', () => {
+    if (!beendet && !res.writableEnded) ctrl.abort(new Error('abgebrochen'));
+  });
+
+  const sende = (ereignis, daten) => {
+    if (beendet) return;
+    res.write(`event: ${ereignis}\ndata: ${JSON.stringify(daten)}\n\n`);
+  };
+  const fort = (meldung) => sende('fortschritt', { vorgangsId, meldung });
+
+  const gesamtTimer = setTimeout(() => ctrl.abort(new Error('timeout')), LIMITS.gesamtMs);
+
+  try {
+    if (!process.env.NVIDIA_API_KEY) {
+      sende('fehler', { fehler: 'Der Zugriff auf die KI ist derzeit nicht möglich.', vorgangsId });
+      return res.end();
+    }
+    if (!teilewunsch || !String(teilewunsch).trim()) {
+      sende('fehler', { fehler: 'Kein Teilewunsch übergeben.', vorgangsId });
+      return res.end();
+    }
+
+    sende('start', { vorgangsId });
+
+    // Rechercheplanung
+    const plan = await rolleRechercheplan(fahrzeugdaten || {}, String(teilewunsch), ctrl.signal).catch(() => ({
+      suchbegriffe: [String(teilewunsch)],
+      teilart: '',
+      position: '',
+    }));
+
+    // Weg A und Weg B parallel
+    const pfadLimitSignal = () => ctrl.signal;
+    const [wegA, wegB] = await Promise.all([
+      wegAllgemeineWebrecherche(fahrzeugdaten || {}, String(teilewunsch), plan, pfadLimitSignal(), fort).catch((e) => ({
+        verfuegbar: false,
+        grund: 'technischer_fehler',
+        fundstellen: [],
+        seiten: [],
+        suchbegriffe: [],
+        anbieter: SUCHANBIETER,
+      })),
+      wegBilstein(fahrzeugdaten || {}, String(teilewunsch), pfadLimitSignal(), fort).catch(() => ({
+        verfuegbar: false,
+        grund: 'technischer_fehler',
+        fundstellen: [],
+        seiten: [],
+      })),
+    ]);
+
+    fort('Ergebnis wird geprüft');
+
+    const alleOffen = ctrl.signal.aborted;
+    const abschluss = await rolleBelegpruefung(
+      {
+        fahrzeugdaten: fahrzeugdaten || {},
+        teilewunsch,
+        teilart: plan.teilart,
+        position: plan.position,
+        wegA,
+        wegB,
+        hinweis: alleOffen ? 'Laufzeit überschritten – nur Teilergebnisse vorhanden.' : '',
+      },
+      ctrl.signal
+    ).catch(() => null);
+
+    const pruef = abschluss || {
+      ergebnisstatus: 'recherche_technisch_fehlgeschlagen',
+      ergebnisstatus_text: 'Recherche technisch fehlgeschlagen',
+      oe_kandidaten: [],
+      zubehoerartikel: [],
+      quellen: [],
+      offene_einschraenkungen: [],
+      kundenantwort: '',
+      naechster_schritt: '',
+    };
+
+    // Status bei nicht verfügbaren Wegen korrigieren.
+    const beideBlockiert = !wegA.verfuegbar && !wegB.verfuegbar;
+    if (beideBlockiert && pruef.ergebnisstatus === 'kein_belegter_treffer') {
+      pruef.ergebnisstatus = 'recherche_teilweise_nicht_verfuegbar';
+    }
+
+    sende('ergebnis', {
+      vorgangsId,
+      abgebrochen: alleOffen,
+      ergebnis: {
+        ...pruef,
+        wege: {
+          a: { verfuegbar: wegA.verfuegbar, grund: wegA.grund, anbieter: wegA.anbieter, suchbegriffe: wegA.suchbegriffe, seiten: wegA.seiten, fundstellen: wegA.fundstellen },
+          b: { verfuegbar: wegB.verfuegbar, grund: wegB.grund, url: wegB.url, seiten: wegB.seiten, fundstellen: wegB.fundstellen },
+        },
+        klareungsrunden: Number(klareungsrunden) || 0,
+      },
+    });
+  } catch (err) {
+    sende('fehler', { fehler: uebersetzeFehler(err), vorgangsId });
+  } finally {
+    clearTimeout(gesamtTimer);
+    beendet = true;
+    res.end();
+  }
+});
+
+/* ============================================================
+   Fehlerübersetzung (deutsch, ohne Stacktrace/Key/URLs)
+   ============================================================ */
+
+function uebersetzeFehler(err) {
+  const status = err?.status || err?.response?.status || 0;
+  const message = sicherString(err?.message);
+  if (status === 401 || status === 403) return 'NVIDIA-Schlüssel ungültig oder keine Berechtigung.';
+  if (status === 402 || /credit|insufficient/i.test(message)) return 'NVIDIA-Kontingent aufgebraucht.';
+  if (status === 429) return 'NVIDIA-Limit erreicht. Bitte später erneut versuchen.';
+  if (status >= 500) return 'NVIDIA ist gerade nicht erreichbar. Bitte später erneut versuchen.';
+  if (/timeout/i.test(message)) return 'Zeitüberschreitung. Bitte erneut versuchen.';
+  if (/abgebrochen/i.test(message)) return 'Vorgang abgebrochen.';
+  return 'Antwort konnte nicht ausgewertet werden.';
+}
 
 app.listen(PORT, () => {
   console.log(`GCP Teilefinder läuft unter http://localhost:${PORT}`);

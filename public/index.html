@@ -40,7 +40,8 @@
       </div>
     </header>
 
-    <section class="panel input-panel">
+    <!-- ===== A) Eingabeansicht ===== -->
+    <section id="eingabeAnsicht" class="panel input-panel">
       <div class="scan-section">
         <button id="scanBtn" class="btn btn-primary btn-large" type="button">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="icon">
@@ -78,6 +79,8 @@
         <textarea id="teilewunsch" rows="2" placeholder="z. B. Achsmanschette außen vorne"></textarea>
       </div>
 
+      <p id="eingabeHinweis" class="hinweis-box" hidden></p>
+
       <button id="suchenBtn" class="btn btn-accent btn-large" type="button">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="icon">
           <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/>
@@ -87,28 +90,58 @@
       </button>
     </section>
 
-    <section id="loadingSection" class="loading-section" hidden>
+    <!-- ===== B/D/E) Fortschritt ===== -->
+    <section id="loadingSection" class="loading-section" hidden aria-live="polite">
       <div class="spinner" aria-hidden="true">
         <div class="ring"></div>
         <div class="ring ring-2"></div>
         <div class="ring ring-3"></div>
       </div>
-      <p id="loadingText">Fahrzeugschein wird analysiert …</p>
+      <p id="loadingText">Fahrzeugdaten werden gelesen</p>
+      <ol id="fortschrittListe" class="fortschritt-liste"></ol>
+      <button id="abbrechenBtn" class="btn btn-ghost btn-abbrechen" type="button">Abbrechen</button>
     </section>
 
+    <div id="hinweisBereich" class="hinweis-bereich" hidden></div>
+
     <section id="errorSection" class="error-section" hidden>
-      <div class="error-card">
+      <div class="error-card" role="alert">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="icon">
           <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/>
           <path d="M12 8v5M12 16h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         </svg>
         <p id="errorText"></p>
-        <button class="btn btn-ghost" type="button" onclick="document.getElementById('errorSection').hidden = true">Schließen</button>
+        <button id="errorCloseBtn" class="btn btn-ghost" type="button">Schließen</button>
       </div>
     </section>
 
-    <section id="results" class="results" hidden></section>
+    <!-- ===== F) Ergebnisansicht ===== -->
+    <section id="ergebnisAnsicht" class="results" hidden></section>
   </main>
+
+  <!-- ===== C) FIN-Bestätigung ===== -->
+  <div id="finModal" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="finModalTitel">
+      <h2 id="finModalTitel" class="modal-titel">FIN überprüfen</h2>
+      <div id="finModalInhalt" class="modal-body"></div>
+      <div id="finModalActions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <!-- ===== D) Rückfrage ===== -->
+  <div id="klaerungModal" class="modal-overlay" hidden>
+    <div class="modal modal-klaerung" role="dialog" aria-modal="true" aria-labelledby="klaerungTitel">
+      <h2 id="klaerungTitel" class="modal-titel">Rückfrage</h2>
+      <p id="klaerungFrage" class="modal-frage"></p>
+      <div class="field">
+        <label for="klaerungAntwort">Ihre Antwort</label>
+        <textarea id="klaerungAntwort" rows="2" placeholder="Antwort eingeben …"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button id="klaerungWeiterBtn" class="btn btn-primary" type="button">Fortsetzen</button>
+      </div>
+    </div>
+  </div>
 
   <script src="script.js"></script>
 </body>

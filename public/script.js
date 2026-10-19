@@ -1,28 +1,77 @@
 (() => {
-  const scanBtn = document.getElementById('scanBtn');
-  const uploadBtn = document.getElementById('uploadBtn');
-  const cameraInput = document.getElementById('cameraInput');
-  const fileInput = document.getElementById('fileInput');
-  const previewWrap = document.getElementById('previewWrap');
-  const previewImg = document.getElementById('previewImg');
-  const removeImgBtn = document.getElementById('removeImgBtn');
-  const teilewunsch = document.getElementById('teilewunsch');
-  const hsnInput = document.getElementById('hsn');
-  const tsnInput = document.getElementById('tsn');
-  const suchenBtn = document.getElementById('suchenBtn');
-  const loadingSection = document.getElementById('loadingSection');
-  const loadingText = document.getElementById('loadingText');
-  const errorSection = document.getElementById('errorSection');
-  const errorText = document.getElementById('errorText');
-  const results = document.getElementById('results');
+  'use strict';
 
-  let currentImage = null; // { data: base64, mime: string }
+  /* ============================================================
+     Elementreferenzen
+     ============================================================ */
+  const ein = (id) => document.getElementById(id);
 
+  const eingabeAnsicht = ein('eingabeAnsicht');
+  const scanBtn = ein('scanBtn');
+  const uploadBtn = ein('uploadBtn');
+  const cameraInput = ein('cameraInput');
+  const fileInput = ein('fileInput');
+  const previewWrap = ein('previewWrap');
+  const previewImg = ein('previewImg');
+  const removeImgBtn = ein('removeImgBtn');
+  const teilewunsch = ein('teilewunsch');
+  const hsnInput = ein('hsn');
+  const tsnInput = ein('tsn');
+  const suchenBtn = ein('suchenBtn');
+  const eingabeHinweis = ein('eingabeHinweis');
+
+  const loadingSection = ein('loadingSection');
+  const loadingText = ein('loadingText');
+  const fortschrittListe = ein('fortschrittListe');
+  const abbrechenBtn = ein('abbrechenBtn');
+  const hinweisBereich = ein('hinweisBereich');
+
+  const errorSection = ein('errorSection');
+  const errorText = ein('errorText');
+  const errorCloseBtn = ein('errorCloseBtn');
+
+  const ergebnisAnsicht = ein('ergebnisAnsicht');
+
+  const finModal = ein('finModal');
+  const finModalInhalt = ein('finModalInhalt');
+  const finModalActions = ein('finModalActions');
+
+  const klaerungModal = ein('klaerungModal');
+  const klaerungFrage = ein('klaerungFrage');
+  const klaerungAntwort = ein('klaerungAntwort');
+  const klaerungWeiterBtn = ein('klaerungWeiterBtn');
+
+  /* ============================================================
+     Zustand
+     ============================================================ */
+  let currentImage = null;          // { data: base64, mime: string }
+  let lauf = 0;                     // Zähler-Token gegen verspätete Antworten
+  let aborter = null;               // aktueller AbortController
+  let abgebrochenDurchNutzer = false;
+  let neustartNachFoto = false;     // nach "Neues Foto" automatisch erneut starten
+
+  let hatteFoto = false;
+  let fahrzeugdaten = null;
+  let freigabeTeilewunsch = null;   // finale, valide Prüfung
+  let teilewunschAktuell = '';
+  let klaerungsrunden = 0;
+  let finFinal = '';
+  let finUnsicher = false;
+  let letzterFortschritt = '';
+
+  let aktiverFinResolver = null;
+  let aktiverKlaerungResolver = null;
+
+  const MAX_KLAERUNGSRUNDEN = 3;
+
+  /* ============================================================
+     Kamera / Upload / Vorschau (bestehende Logik)
+     ============================================================ */
   scanBtn.addEventListener('click', () => cameraInput.click());
   uploadBtn.addEventListener('click', () => fileInput.click());
 
-  cameraInput.addEventListener('change', (e) => handleFile(e.target.files[0]));
-  fileInput.addEventListener('change', (e) => handleFile(e.target.files[0]));
+  cameraInput.addEventListener('change', (e) => handleFile(e.target.files && e.target.files[0]));
+  fileInput.addEventListener('change', (e) => handleFile(e.target.files && e.target.files[0]));
 
   removeImgBtn.addEventListener('click', () => {
     currentImage = null;
@@ -30,331 +79,950 @@
     previewWrap.hidden = true;
     cameraInput.value = '';
     fileInput.value = '';
+    neustartNachFoto = false;
   });
 
   function handleFile(file) {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      showError('Bitte wähle eine Bilddatei aus.');
+    if (!file.type || !file.type.startsWith('image/')) {
+      zeigeError('Bitte wähle eine Bilddatei aus.');
       return;
     }
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const dataUrl = ev.target.result;
+      const dataUrl = ev.target.result || '';
       const comma = dataUrl.indexOf(',');
+      if (comma === -1) {
+        zeigeError('Das Bild konnte nicht gelesen werden.');
+        return;
+      }
       const meta = dataUrl.slice(0, comma);
-      const mimeMatch = meta.match(/data:(image\/[a-z+]+);base64/i);
+      const mimeMatch = meta.match(/data:(image\/[a-z0-9.+-]+);base64/i);
       const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
       const base64 = dataUrl.slice(comma + 1);
+      if (!base64) {
+        zeigeError('Das Bild konnte nicht gelesen werden.');
+        return;
+      }
       currentImage = { data: base64, mime };
       previewImg.src = dataUrl;
       previewWrap.hidden = false;
+      if (neustartNachFoto) {
+        neustartNachFoto = false;
+        starteVorgang();
+      }
     };
-    reader.onerror = () => showError('Das Bild konnte nicht gelesen werden.');
+    reader.onerror = () => zeigeError('Das Bild konnte nicht gelesen werden.');
     reader.readAsDataURL(file);
   }
 
-  suchenBtn.addEventListener('click', () => {
-    const wunsch = teilewunsch.value.trim();
-    if (!wunsch) {
-      showError('Bitte gib zuerst deinen Teilewunsch ein.');
-      teilewunsch.focus();
-      return;
-    }
-    suchen(wunsch);
-  });
+  /* ============================================================
+     Start & Prüfung der Eingabe (A)
+     ============================================================ */
+  suchenBtn.addEventListener('click', () => starteVorgang());
 
   teilewunsch.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      suchenBtn.click();
+      e.preventDefault();
+      starteVorgang();
     }
   });
 
-  async function suchen(wunsch) {
-    results.hidden = true;
-    results.innerHTML = '';
-    errorSection.hidden = true;
-    loadingSection.hidden = false;
-    suchenBtn.disabled = true;
+  abbrechenBtn.addEventListener('click', () => {
+    abgebrochenDurchNutzer = true;
+    lauf += 1;
+    if (aborter) {
+      aborter.abort();
+      aborter = null;
+    }
+    beendeLaufen();
+    zeigeEingabeHinweis('Vorgang abgebrochen.');
+  });
 
-    const loadingSteps = [
-      'Fahrzeugschein wird analysiert …',
-      'Teilewunsch wird übersetzt …',
-      'Katalog wird durchsucht …',
-    ];
-    let step = 0;
-    const stepTimer = setInterval(() => {
-      step = (step + 1) % loadingSteps.length;
-      loadingText.textContent = loadingSteps[step];
-    }, 1800);
+  errorCloseBtn.addEventListener('click', () => {
+    errorSection.hidden = true;
+  });
+
+  async function starteVorgang() {
+    const wunsch = teilewunsch.value.trim();
+    if (!wunsch) {
+      zeigeError('Bitte gib zuerst deinen Teilewunsch ein.');
+      teilewunsch.focus();
+      return;
+    }
+    const hsn = hsnInput.value.trim();
+    const tsn = tsnInput.value.trim();
+    if (!currentImage && !hsn && !tsn) {
+      zeigeError('Bitte ein Fahrzeugschein-Foto aufnehmen oder HSN/TSN eingeben.');
+      return;
+    }
+
+    const meinLauf = ++lauf;
+    abgebrochenDurchNutzer = false;
+    if (aborter) aborter.abort();
+    aborter = new AbortController();
+
+    hatteFoto = Boolean(currentImage);
+    fahrzeugdaten = null;
+    freigabeTeilewunsch = null;
+    teilewunschAktuell = wunsch;
+    klaerungsrunden = 0;
+    finFinal = '';
+    finUnsicher = false;
+    neustartNachFoto = false;
+
+    errorSection.hidden = true;
+    eingabeHinweis.hidden = true;
+    eingabeHinweis.textContent = '';
+    ergebnisAnsicht.hidden = true;
+    ergebnisAnsicht.innerHTML = '';
+    hinweisBereich.hidden = true;
+    hinweisBereich.innerHTML = '';
+    fortschrittListe.innerHTML = '';
+    letzterFortschritt = '';
+
+    eingabeAnsicht.hidden = true;
+    loadingSection.hidden = false;
+    setzeLadetext('Fahrzeugdaten werden gelesen');
+    fuegeFortschrittHinzu('Fahrzeugdaten werden gelesen');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
 
     try {
-      const body = {
-        teilewunsch: wunsch,
-      };
+      /* ---------- Schritt B: Fahrzeugdaten lesen ---------- */
+      const body = {};
       if (currentImage) {
         body.image = currentImage.data;
         body.imageMime = currentImage.mime;
       }
-      const hsn = hsnInput.value.trim();
-      const tsn = tsnInput.value.trim();
       if (hsn) body.hsn = hsn;
       if (tsn) body.tsn = tsn;
 
-      const res = await fetch('/api/suchen', {
+      const antwort = await fetch('/api/analyse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: aborter.signal,
       });
+      if (meinLauf !== lauf) return;
 
-      const json = await res.json().catch(() => ({}));
+      const json = await antwort.json().catch(() => ({}));
+      if (meinLauf !== lauf) return;
 
-      if (!res.ok) {
-        throw new Error(json.fehler || 'Die Anfrage ist fehlgeschlagen.');
+      if (!antwort.ok || !json || !json.fahrzeugdaten) {
+        zurueckZurEingabe((json && json.fehler) || 'Die Fahrzeugdaten konnten nicht gelesen werden.');
+        return;
+      }
+      fahrzeugdaten = json.fahrzeugdaten;
+
+      /* ---------- Schritt C: FIN-Bestätigung ---------- */
+      if (hatteFoto) {
+        if (fahrzeugdaten.fin_lesbar === true && fahrzeugdaten.fin) {
+          const aktion = await oeffneFinModal(fahrzeugdaten.fin, fahrzeugdaten.fin_unsicher === true);
+          if (meinLauf !== lauf) return;
+          if (aktion === 'bestaetigen') {
+            finFinal = String(fahrzeugdaten.fin);
+            finUnsicher = fahrzeugdaten.fin_unsicher === true;
+          } else if (aktion === 'neues_foto') {
+            neuesFotoStarten();
+            return;
+          } else {
+            return; // abgebrochen
+          }
+        } else {
+          const aktion = await oeffneFinModalNichtLesbar();
+          if (meinLauf !== lauf) return;
+          if (aktion === 'neues_foto') {
+            neuesFotoStarten();
+            return;
+          }
+          if (aktion !== 'ohne_fin') return;
+        }
+      } else {
+        zeigeHinweis('Ohne FIN ist die Zuordnung des Teils eingeschränkt. HSN und TSN werden nicht erfunden oder ergänzt.');
       }
 
-      renderResults(json);
+      /* ---------- Schritt D: Teilewunsch prüfen ---------- */
+      const pruefung = await pruefeTeilewunsch(meinLauf);
+      if (meinLauf !== lauf || !pruefung) return;
+      freigabeTeilewunsch = pruefung;
+
+      /* ---------- Schritt E: Recherche (SSE) ---------- */
+      const recherche = await leseRecherche(meinLauf);
+      if (meinLauf !== lauf || !recherche) return;
+
+      /* ---------- Schritt F: Ergebnisansicht ---------- */
+      renderErgebnis(recherche);
     } catch (err) {
-      showError(err.message || 'Unbekannter Fehler. Bitte versuche es erneut.');
-    } finally {
-      clearInterval(stepTimer);
-      loadingSection.hidden = true;
-      suchenBtn.disabled = false;
+      if (meinLauf !== lauf) return;
+      if (abgebrochenDurchNutzer || (err && err.name === 'AbortError')) return;
+      zurueckZurEingabe('Die Anfrage ist fehlgeschlagen. Bitte erneut versuchen.');
     }
   }
 
-  function showError(msg) {
+  /* ============================================================
+     Schritt D: Teilewunsch prüfen (inkl. Rückfragen)
+     ============================================================ */
+  async function pruefeTeilewunsch(meinLauf) {
+    setzeLadetext('Teilewunsch wird geprüft');
+    fuegeFortschrittHinzu('Teilewunsch wird geprüft');
+
+    while (true) {
+      const antwort = await fetch('/api/pruefen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ teilewunsch: teilewunschAktuell, fahrzeugdaten }),
+        signal: aborter.signal,
+      });
+      if (meinLauf !== lauf) return null;
+
+      const json = await antwort.json().catch(() => ({}));
+      if (meinLauf !== lauf) return null;
+
+      if (!antwort.ok) {
+        zurueckZurEingabe((json && json.fehler) || 'Der Teilewunsch konnte nicht geprüft werden.');
+        return null;
+      }
+
+      const p = (json && json.pruefung) || {};
+
+      if (p.status === 'valid') return p;
+
+      if (p.status === 'clarification_required') {
+        if (klaerungsrunden >= MAX_KLAERUNGSRUNDEN) {
+          zurueckZurEingabe(null);
+          zeigeEingabeHinweis(
+            'Nach drei Rückfragen konnte der Teilewunsch nicht eindeutig geklärt werden. ' +
+            'Bitte beschreiben Sie das benötigte Teil gezielter (Bauteil, Einbauposition, links/rechts) und starten Sie die Suche erneut.',
+            'warn'
+          );
+          return null;
+        }
+        const antwortText = await oeffneKlaerungModal(p.question);
+        if (meinLauf !== lauf) return null;
+        if (!antwortText) return null;
+        teilewunschAktuell = teilewunschAktuell + ' – ' + antwortText;
+        klaerungsrunden += 1;
+        continue;
+      }
+
+      // status === "invalid"
+      zurueckZurEingabe(p.fehler || 'Ungenaue Eingabe. Bitte beschreiben Sie das benötigte Teil genauer.');
+      return null;
+    }
+  }
+
+  /* ============================================================
+     Schritt E: Recherche über SSE lesen
+     ============================================================ */
+  async function leseRecherche(meinLauf) {
+    const antwort = await fetch('/api/recherche', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fahrzeugdaten,
+        teilewunsch: teilewunschAktuell,
+        klareungsrunden: klaerungsrunden,
+      }),
+      signal: aborter.signal,
+    });
+    if (meinLauf !== lauf) return null;
+
+    if (!antwort.ok || !antwort.body) {
+      zurueckZurEingabe('Die Recherche konnte nicht gestartet werden.');
+      return null;
+    }
+
+    const reader = antwort.body.getReader();
+    const decoder = new TextDecoder();
+    let puffer = '';
+    let ergebnis = null;
+    let fehlerText = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (meinLauf !== lauf) return null;
+      if (done) break;
+
+      puffer += decoder.decode(value, { stream: true });
+
+      let grenze;
+      while ((grenze = puffer.indexOf('\n\n')) !== -1) {
+        const block = puffer.slice(0, grenze);
+        puffer = puffer.slice(grenze + 2);
+
+        const ev = parseSseBlock(block);
+        if (!ev) continue;
+
+        if (ev.event === 'fortschritt' && ev.data && ev.data.meldung) {
+          setzeLadetext(ev.data.meldung);
+          fuegeFortschrittHinzu(ev.data.meldung);
+        } else if (ev.event === 'ergebnis' && ev.data) {
+          ergebnis = ev.data;
+        } else if (ev.event === 'fehler' && ev.data) {
+          fehlerText = ev.data.fehler || 'Die Recherche ist fehlgeschlagen.';
+        }
+      }
+    }
+
+    if (fehlerText) {
+      zurueckZurEingabe(fehlerText);
+      return null;
+    }
+    if (!ergebnis || !ergebnis.ergebnis) {
+      zurueckZurEingabe('Es wurde kein Ergebnis geliefert.');
+      return null;
+    }
+    return ergebnis;
+  }
+
+  function parseSseBlock(block) {
+    let event = 'message';
+    const datenZeilen = [];
+    for (const rohZeile of block.split('\n')) {
+      const zeile = rohZeile.replace(/\r$/, '');
+      if (zeile.startsWith('event:')) {
+        event = zeile.slice(6).trim();
+      } else if (zeile.startsWith('data:')) {
+        datenZeilen.push(zeile.slice(5).trim());
+      }
+    }
+    if (!datenZeilen.length) return null;
+    try {
+      return { event, data: JSON.parse(datenZeilen.join('\n')) };
+    } catch {
+      return null;
+    }
+  }
+
+  /* ============================================================
+     Modals (C: FIN, D: Rückfrage)
+     ============================================================ */
+  function oeffneFinModal(fin, unsicher) {
+    return new Promise((resolve) => {
+      let erledigt = false;
+      let onKey = null;
+      const fertig = (aktion) => {
+        if (erledigt) return;
+        erledigt = true;
+        aktiverFinResolver = null;
+        if (onKey) document.removeEventListener('keydown', onKey);
+        finModal.hidden = true;
+        finModalInhalt.innerHTML = '';
+        finModalActions.innerHTML = '';
+        resolve(aktion);
+      };
+      aktiverFinResolver = fertig;
+
+      onKey = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          fertig('neues_foto');
+        }
+      };
+      document.addEventListener('keydown', onKey);
+
+      const big = document.createElement('div');
+      big.className = 'fin-big';
+      big.textContent = fin;
+      finModalInhalt.appendChild(big);
+
+      const frage = document.createElement('p');
+      frage.className = 'modal-frage';
+      frage.textContent = 'Ist diese FIN richtig?';
+      finModalInhalt.appendChild(frage);
+
+      if (unsicher) {
+        const warn = document.createElement('p');
+        warn.className = 'modal-warn';
+        warn.textContent = 'FIN unsicher gelesen – bitte genau abgleichen.';
+        finModalInhalt.appendChild(warn);
+      }
+
+      const bestaetigen = baueButton('Bestätigen', 'btn btn-primary', () => fertig('bestaetigen'));
+      const neuesFoto = baueButton('Neues Foto', 'btn btn-ghost', () => fertig('neues_foto'));
+      finModalActions.append(bestaetigen, neuesFoto);
+
+      finModal.hidden = false;
+      bestaetigen.focus();
+    });
+  }
+
+  function oeffneFinModalNichtLesbar() {
+    return new Promise((resolve) => {
+      let erledigt = false;
+      let onKey = null;
+      const fertig = (aktion) => {
+        if (erledigt) return;
+        erledigt = true;
+        aktiverFinResolver = null;
+        if (onKey) document.removeEventListener('keydown', onKey);
+        finModal.hidden = true;
+        finModalInhalt.innerHTML = '';
+        finModalActions.innerHTML = '';
+        resolve(aktion);
+      };
+      aktiverFinResolver = fertig;
+
+      onKey = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          fertig('neues_foto');
+        }
+      };
+      document.addEventListener('keydown', onKey);
+
+      const nachricht = document.createElement('p');
+      nachricht.className = 'modal-frage';
+      nachricht.textContent = 'FIN konnte nicht sicher gelesen werden.';
+      finModalInhalt.appendChild(nachricht);
+
+      const neuesFoto = baueButton('Neues Foto', 'btn btn-primary', () => fertig('neues_foto'));
+      finModalActions.appendChild(neuesFoto);
+
+      const hatKennung = Boolean(
+        (hsnInput.value.trim() || (fahrzeugdaten && fahrzeugdaten.hsn)) ||
+        (tsnInput.value.trim() || (fahrzeugdaten && fahrzeugdaten.tsn))
+      );
+      if (hatKennung) {
+        finModalActions.appendChild(baueButton('Ohne FIN fortfahren', 'btn btn-ghost', () => fertig('ohne_fin')));
+      }
+
+      finModal.hidden = false;
+      neuesFoto.focus();
+    });
+  }
+
+  function oeffneKlaerungModal(frage) {
+    return new Promise((resolve) => {
+      klaerungFrage.textContent = frage || 'Bitte präzisieren Sie den benötigten Teilewunsch.';
+      klaerungAntwort.value = '';
+      aktiverKlaerungResolver = (antwort) => resolve(antwort);
+      klaerungModal.hidden = false;
+      klaerungWeiterBtn.focus();
+    });
+  }
+
+  klaerungWeiterBtn.addEventListener('click', () => {
+    const resolver = aktiverKlaerungResolver;
+    if (!resolver) return;
+    const text = klaerungAntwort.value.trim();
+    if (!text) {
+      klaerungAntwort.focus();
+      return;
+    }
+    aktiverKlaerungResolver = null;
+    klaerungModal.hidden = true;
+    resolver(text);
+  });
+
+  function schliesseFinModal() {
+    if (aktiverFinResolver) {
+      const resolver = aktiverFinResolver;
+      aktiverFinResolver = null;
+      resolver('abgebrochen');
+    }
+    finModal.hidden = true;
+    finModalInhalt.innerHTML = '';
+    finModalActions.innerHTML = '';
+  }
+
+  function schliesseKlaerungModal() {
+    if (aktiverKlaerungResolver) {
+      const resolver = aktiverKlaerungResolver;
+      aktiverKlaerungResolver = null;
+      klaerungModal.hidden = true;
+      resolver('');
+    }
+  }
+
+  function baueButton(text, klasse, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = klasse;
+    button.textContent = text;
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  /* ============================================================
+     Ansichtswechsel / Ablaufsteuerung
+     ============================================================ */
+  function beendeLaufen() {
+    loadingSection.hidden = true;
+    eingabeAnsicht.hidden = false;
+    aborter = null;
+    schliesseFinModal();
+    schliesseKlaerungModal();
+  }
+
+  function zurueckZurEingabe(fehlerText) {
+    lauf += 1;
+    beendeLaufen();
+    if (fehlerText) zeigeError(fehlerText);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function neuesFotoStarten() {
+    lauf += 1;
+    beendeLaufen();
+
+    fahrzeugdaten = null;
+    freigabeTeilewunsch = null;
+    finFinal = '';
+    finUnsicher = false;
+    hatteFoto = false;
+    klaerungsrunden = 0;
+    teilewunschAktuell = teilewunsch.value.trim();
+
+    currentImage = null;
+    previewImg.src = '';
+    previewWrap.hidden = true;
+    cameraInput.value = '';
+    fileInput.value = '';
+
+    fortschrittListe.innerHTML = '';
+    letzterFortschritt = '';
+
+    neustartNachFoto = true;
+    cameraInput.click();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function resetAlles() {
+    lauf += 1;
+    if (aborter) {
+      aborter.abort();
+      aborter = null;
+    }
+    abgebrochenDurchNutzer = false;
+    neustartNachFoto = false;
+
+    schliesseFinModal();
+    schliesseKlaerungModal();
+
+    currentImage = null;
+    previewImg.src = '';
+    previewWrap.hidden = true;
+    cameraInput.value = '';
+    fileInput.value = '';
+
+    teilewunsch.value = '';
+    hsnInput.value = '';
+    tsnInput.value = '';
+
+    fahrzeugdaten = null;
+    freigabeTeilewunsch = null;
+    teilewunschAktuell = '';
+    klaerungsrunden = 0;
+    finFinal = '';
+    finUnsicher = false;
+    hatteFoto = false;
+
+    ergebnisAnsicht.hidden = true;
+    ergebnisAnsicht.innerHTML = '';
+    errorSection.hidden = true;
+    loadingSection.hidden = true;
+    hinweisBereich.hidden = true;
+    hinweisBereich.innerHTML = '';
+    fortschrittListe.innerHTML = '';
+    letzterFortschritt = '';
+    eingabeHinweis.hidden = true;
+    eingabeHinweis.textContent = '';
+
+    eingabeAnsicht.hidden = false;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function zeigeError(msg) {
     errorText.textContent = msg;
     errorSection.hidden = false;
   }
 
-  /* ===== Rendering ===== */
+  function zeigeEingabeHinweis(text, typ) {
+    eingabeHinweis.textContent = text;
+    eingabeHinweis.className = 'hinweis-box' + (typ === 'warn' ? ' hinweis-box--warn' : '');
+    eingabeHinweis.hidden = false;
+  }
 
-  const STATUS_LABELS = {
-    katalogbestaetigt: 'Katalog bestätigt',
-    recherchenkandidat: 'Recherche-Kandidat',
-    klaerung_noetig: 'Klärung nötig',
-    nicht_gefunden: 'Nicht gefunden',
+  function zeigeHinweis(text) {
+    const item = document.createElement('div');
+    item.className = 'hinweis-item';
+    item.textContent = text;
+    hinweisBereich.appendChild(item);
+    hinweisBereich.hidden = false;
+  }
+
+  function setzeLadetext(text) {
+    loadingText.textContent = text;
+  }
+
+  function fuegeFortschrittHinzu(text) {
+    if (!text || text === letzterFortschritt) return;
+    letzterFortschritt = text;
+    const li = document.createElement('li');
+    li.className = 'fortschritt-item';
+    li.textContent = text;
+    fortschrittListe.appendChild(li);
+  }
+
+  /* ============================================================
+     F) Ergebnisansicht
+     ============================================================ */
+  const ERGEBNIS_STATUS_TEXTE = {
+    belegter_recherchekandidat: 'Belegter Recherchekandidat',
+    mehrere_varianten: 'Mehrere Varianten gefunden',
+    widerspruechliche_ergebnisse: 'Widersprüchliche Ergebnisse',
+    kein_belegter_treffer: 'Kein belegter Treffer',
+    recherche_teilweise_nicht_verfuegbar: 'Recherche teilweise nicht verfügbar',
+    recherche_technisch_fehlgeschlagen: 'Recherche technisch fehlgeschlagen',
   };
 
-  function renderResults(d) {
-    results.innerHTML = '';
-    results.hidden = false;
+  const ERGEBNIS_STATUS_TON = {
+    belegter_recherchekandidat: 'status-ok',
+    mehrere_varianten: 'status-info',
+    widerspruechliche_ergebnisse: 'status-warn',
+    kein_belegter_treffer: 'status-danger',
+    recherche_teilweise_nicht_verfuegbar: 'status-warn',
+    recherche_technisch_fehlgeschlagen: 'status-danger',
+  };
 
-    const status = d.status || 'klaerung_noetig';
-    const statusLabel = STATUS_LABELS[status] || status;
+  const WEG_GRUND_TEXTE = {
+    nur_clientseitig_und_captcha:
+      'Bilstein PartsFinder ist nur clientseitig mit CAPTCHA nutzbar – bitte manuell im Katalog prüfen (https://partsfinder.bilsteingroup.com/de/index).',
+    nicht_konfiguriert: 'Such-API nicht konfiguriert.',
+    keine_suchtreffer: 'Keine Suchtreffer.',
+    seiten_nicht_abrufbar: 'Quellseiten nicht abrufbar.',
+    technischer_fehler: 'Technischer Fehler.',
+    http_429: 'Rate Limit erreicht.',
+    timeout: 'Zeitüberschreitung.',
+    abgebrochen: 'Zeitüberschreitung.',
+  };
 
-    results.appendChild(buildFahrzeugCard(d));
-    results.appendChild(buildTeilCard(d, status, statusLabel));
-    results.appendChild(buildNummernCard(d, status, statusLabel));
-    if (hasList(d.risiken)) results.appendChild(buildRisikoCard(d));
-    results.appendChild(buildSchrittCard(d));
-    if (d.kundenantwort) results.appendChild(buildKundenantwortCard(d));
+  function renderErgebnis(daten) {
+    const e = (daten && daten.ergebnis) || {};
 
-    results.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
+    loadingSection.hidden = true;
+    eingabeAnsicht.hidden = true;
+    ergebnisAnsicht.innerHTML = '';
+    ergebnisAnsicht.hidden = false;
 
-  function buildFahrzeugCard(d) {
-    const card = document.createElement('article');
-    card.className = 'result-card';
-    card.style.animationDelay = '0.05s';
-
-    const fin = d.fin || '';
-    const unsicher = d.fin_unsicher !== false && Boolean(fin);
-
-    card.innerHTML = `
-      <div class="card-head">
-        ${iconCar()}
-        <h2>Fahrzeug</h2>
-      </div>
-      <div class="card-body">
-        ${fin ? `
-          <div class="fin-box ${unsicher ? '' : 'confirmed'}" data-fin-box>
-            <div class="fin-row">
-              <div>
-                <div class="num-label">FIN / Fahrgestellnummer</div>
-                <div class="fin-value">${escapeHtml(fin)}</div>
-              </div>
-              <button class="confirm-btn ${unsicher ? '' : 'confirmed'}" data-fin-confirm type="button">
-                ${unsicher ? 'FIN bestätigen' : '✓ Bestätigt'}
-              </button>
-            </div>
-            <div class="fin-hint">
-              ${unsicher
-                ? 'Bitte vor der Verwendung mit dem Fahrzeugschein abgleichen.'
-                : 'FIN als gültig markiert.'}
-            </div>
-          </div>
-        ` : '<div class="muted">Keine FIN aus dem Fahrzeugschein erkannt.</div>'}
-        ${d.hersteller ? kv('Hersteller', d.hersteller) : ''}
-        ${rowIf('HSN', d.hsn)}
-        ${rowIf('TSN', d.tsn)}
-        ${rowIf('Erstzulassung', d.erstzulassung)}
-      </div>
-    `;
-
-    const confirmBtn = card.querySelector('[data-fin-confirm]');
-    const finBox = card.querySelector('[data-fin-box]');
-    if (confirmBtn && finBox) {
-      confirmBtn.addEventListener('click', () => {
-        finBox.classList.add('confirmed');
-        confirmBtn.classList.add('confirmed');
-        confirmBtn.innerHTML = '✓ Bestätigt';
-        finBox.querySelector('.fin-hint').textContent = 'FIN als gültig markiert.';
-      });
+    if (daten && daten.abgebrochen === true) {
+      const hinweis = document.createElement('div');
+      hinweis.className = 'abgebrochen-hinweis';
+      hinweis.textContent = 'Recherche abgebrochen – nur Teilergebnisse.';
+      ergebnisAnsicht.appendChild(hinweis);
     }
 
-    return card;
+    ergebnisAnsicht.appendChild(baueFinKarte());
+    ergebnisAnsicht.appendChild(baueFahrzeugKarte());
+    ergebnisAnsicht.appendChild(baueTeilewunschKarte());
+    ergebnisAnsicht.appendChild(baueRechercheKarte(e));
+    ergebnisAnsicht.appendChild(baueOeKandidatenKarte(e));
+    ergebnisAnsicht.appendChild(baueZubehoerKarte(e));
+    ergebnisAnsicht.appendChild(baueQuellenKarte(e));
+
+    const wegeKarte = baueWegeKarte(e);
+    if (wegeKarte) ergebnisAnsicht.appendChild(wegeKarte);
+
+    ergebnisAnsicht.appendChild(baueSicherheitsHinweis());
+    ergebnisAnsicht.appendChild(baueResetKarte());
+
+    ergebnisAnsicht.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  function buildTeilCard(d, status, statusLabel) {
-    const card = document.createElement('article');
-    card.className = 'result-card';
-    card.style.animationDelay = '0.1s';
+  /* 1. Bestätigte FIN */
+  function baueFinKarte() {
+    const karte = macheKarte(iconCar(), 'Fahrzeug / FIN', null, 0.05);
+    const body = karte.querySelector('.card-body');
 
-    card.innerHTML = `
-      <div class="card-head">
-        ${iconPart()}
-        <h2>Teil</h2>
-        <span class="status-badge status-${status}">${statusLabel}</span>
-      </div>
-      <div class="card-body">
-        ${d.teil_vermutung ? `
-          <div>
-            <div class="num-label">Kunde meint</div>
-            <div class="text-block">${escapeHtml(d.teil_vermutung)}</div>
-          </div>
-        ` : ''}
-        ${hasList(d.katalog_suchbegriffe) ? `
-          <div>
-            <div class="num-label">Katalog-Suchbegriffe</div>
-            <div class="chip-list">${d.katalog_suchbegriffe.map(s => `<span class="chip">${escapeHtml(s)}</span>`).join('')}</div>
-          </div>
-        ` : ''}
-        ${hasList(d.fehlende_angabe) ? `
-          <div>
-            <div class="num-label">Fehlende Angaben</div>
-            <ul style="margin:6px 0 0;padding-left:18px;color:var(--text-dim);font-size:0.9rem;">
-              ${d.fehlende_angabe.map(s => `<li>${escapeHtml(s)}</li>`).join('')}
-            </ul>
-          </div>
-        ` : ''}
-        ${hasList(d.nicht_anklicken) ? `
-          <div style="padding:10px 12px;border-radius:10px;background:rgba(248,113,113,0.06);border:1px solid rgba(248,113,113,0.2);">
-            <div class="num-label" style="color:var(--danger);">Nicht anklicken</div>
-            <ul style="margin:6px 0 0;padding-left:18px;color:var(--text);font-size:0.9rem;">
-              ${d.nicht_anklicken.map(s => `<li>${escapeHtml(s)}</li>`).join('')}
-            </ul>
-          </div>
-        ` : ''}
-      </div>
-    `;
-    return card;
+    if (finFinal) {
+      const box = document.createElement('div');
+      box.className = 'fin-result';
+      box.innerHTML = `
+        <div class="num-label">Bestätigte FIN</div>
+        <div class="fin-value fin-value-big">${escapeHtml(finFinal)}</div>
+        ${finUnsicher ? '<p class="fin-warn">FIN unsicher gelesen – bitte genau abgleichen.</p>' : ''}
+      `;
+      body.appendChild(box);
+    } else {
+      const box = document.createElement('div');
+      box.className = 'fin-result fin-result-leer';
+      box.innerHTML = `
+        <div class="num-label">FIN</div>
+        <div class="muted">Keine FIN vorhanden</div>
+      `;
+      body.appendChild(box);
+    }
+    return karte;
   }
 
-  function buildNummernCard(d, status, statusLabel) {
-    const card = document.createElement('article');
-    card.className = 'result-card';
-    card.style.animationDelay = '0.15s';
+  /* 2. Übrige Fahrzeugdaten (nur befüllte Werte) */
+  function baueFahrzeugKarte() {
+    const karte = macheKarte(iconCar(), 'Fahrzeugdaten', null, 0.1);
+    const body = karte.querySelector('.card-body');
+    const f = fahrzeugdaten || {};
 
-    const sections = [
-      { label: 'OEM aktuell (bestellen)', items: d.oem_aktuell, highlight: true },
-      { label: 'OEM alt / NML', items: d.oem_alt },
-      { label: 'Austausch', items: d.austausch },
-      { label: 'Aftermarket', items: d.aftermarket },
+    const felder = [
+      ['HSN', f.hsn],
+      ['TSN', f.tsn],
+      ['Hersteller', f.hersteller],
+      ['Fahrzeugtyp', f.fahrzeugtyp],
+      ['Erstzulassung', f.erstzulassung],
+      ['Kraftstoff', f.kraftstoff],
+      ['Leistung', f.leistung],
+      ['Hubraum', f.hubraum],
     ];
 
-    const hasAny = sections.some(s => hasList(s.items));
+    let etwas = false;
+    felder.forEach(([label, wert]) => {
+      if (wert == null || !String(wert).trim()) return;
+      etwas = true;
+      body.insertAdjacentHTML('beforeend', kvZeile(label, wert));
+    });
 
-    card.innerHTML = `
-      <div class="card-head">
-        ${iconNumbers()}
-        <h2>Nummern</h2>
-        <span class="status-badge status-${status}">${statusLabel}</span>
-      </div>
-      <div class="card-body">
-        ${hasAny ? sections.map(s => numSection(s.label, s.items, s.highlight)).join('') : `
-          <div class="num-empty">Keine Nummern gefunden. Bitte die fehlenden Angaben ergänzen.</div>
-        `}
-        ${status !== 'katalogbestaetigt' ? `
-          <p class="muted" style="margin-top:8px;">Hinweis: Nummern ohne Katalogbeleg sind nur Recherche-Kandidaten – vor der Bestellung immer im Katalog prüfen.</p>
+    const unsicher = Array.isArray(f.unsichere_werte)
+      ? f.unsichere_werte.filter((x) => String(x || '').trim())
+      : [];
+    if (unsicher.length) {
+      etwas = true;
+      const warnung = document.createElement('p');
+      warnung.className = 'muted';
+      warnung.textContent = 'Unsichere Werte: ' + unsicher.join(', ');
+      body.appendChild(warnung);
+    }
+
+    if (!etwas) {
+      body.innerHTML = '<div class="muted">Keine weiteren Fahrzeugdaten vorhanden.</div>';
+    }
+    return karte;
+  }
+
+  /* 3. Normalisierter Teilewunsch */
+  function baueTeilewunschKarte() {
+    const karte = macheKarte(iconPart(), 'Teilewunsch', null, 0.15);
+    const body = karte.querySelector('.card-body');
+    const p = freigabeTeilewunsch || {};
+
+    if (p.normalized_part) {
+      body.insertAdjacentHTML('beforeend', `
+        <div>
+          <div class="num-label">Normalisiertes Teil</div>
+          <div class="text-block">${escapeHtml(p.normalized_part)}</div>
+        </div>
+      `);
+    } else {
+      body.insertAdjacentHTML('beforeend', '<div class="muted">Keine normalisierte Teilebezeichnung erhalten.</div>');
+    }
+    if (p.position) {
+      body.insertAdjacentHTML('beforeend', kvZeile('Einbauposition', p.position));
+    }
+    return karte;
+  }
+
+  /* 4. Rechercheergebnis */
+  function baueRechercheKarte(e) {
+    const status = e.ergebnisstatus || '';
+    const ton = ERGEBNIS_STATUS_TON[status] || 'status-info';
+    const label = ERGEBNIS_STATUS_TEXTE[status] || 'Ergebnis';
+    const text = e.ergebnisstatus_text || ERGEBNIS_STATUS_TEXTE[status] || 'Ergebnis liegt vor.';
+
+    const karte = macheKarte(
+      iconSearch(),
+      'Rechercheergebnis',
+      `<span class="status-badge ${ton}">${escapeHtml(label)}</span>`,
+      0.2
+    );
+    karte.querySelector('.card-body').innerHTML = `<div class="text-block">${escapeHtml(text)}</div>`;
+    return karte;
+  }
+
+  /* 5. OE-Kandidaten */
+  function baueOeKandidatenKarte(e) {
+    const karte = macheKarte(iconNumbers(), 'OE-Kandidaten', null, 0.25);
+    const body = karte.querySelector('.card-body');
+    const liste = Array.isArray(e.oe_kandidaten) ? e.oe_kandidaten : [];
+
+    if (!liste.length) {
+      body.innerHTML = '<div class="num-empty">Keine OE-Nummern belegt.</div>';
+      return karte;
+    }
+
+    liste.forEach((k) => {
+      const kandidat = k || {};
+      const quellen = Array.isArray(kandidat.quellen) ? kandidat.quellen.filter((q) => String(q || '').trim()) : [];
+      const div = document.createElement('div');
+      div.className = 'item-karte';
+      div.innerHTML = `
+        <div class="item-kopf">
+          <span class="item-titel mono">${escapeHtml(String(kandidat.nummer || 'Ohne Nummer'))}</span>
+          <span class="status-badge ${kandidat.belegt === true ? 'status-ok' : 'status-warn'}">
+            ${kandidat.belegt === true ? 'belegt' : 'nicht belegt'}
+          </span>
+        </div>
+        ${kandidat.bezeichnung ? kvZeile('Bezeichnung', kandidat.bezeichnung) : ''}
+        ${kandidat.position ? kvZeile('Einbauposition', kandidat.position) : ''}
+        ${quellen.length ? quellenBlock(quellen) : ''}
+      `;
+      body.appendChild(div);
+    });
+    return karte;
+  }
+
+  /* 6. Zubehörartikel (Marke + Artikelnummer gemeinsam) */
+  function baueZubehoerKarte(e) {
+    const karte = macheKarte(iconBox(), 'Zubehörartikel', null, 0.3);
+    const body = karte.querySelector('.card-body');
+    const liste = Array.isArray(e.zubehoerartikel) ? e.zubehoerartikel : [];
+
+    if (!liste.length) {
+      body.innerHTML = '<div class="num-empty">Keine Zubehörartikel belegt.</div>';
+      return karte;
+    }
+
+    liste.forEach((z) => {
+      const artikel = z || {};
+      const oe = Array.isArray(artikel.oe_referenzen) ? artikel.oe_referenzen.filter((x) => String(x || '').trim()) : [];
+      const quellen = Array.isArray(artikel.quellen) ? artikel.quellen.filter((q) => String(q || '').trim()) : [];
+      const div = document.createElement('div');
+      div.className = 'item-karte';
+      div.innerHTML = `
+        <div class="item-kopf">
+          <span class="item-titel mono">${escapeHtml(String(artikel.marke || 'Ohne Marke'))} · ${escapeHtml(String(artikel.artikelnummer || 'ohne Nummer'))}</span>
+        </div>
+        ${artikel.position ? kvZeile('Einbauposition', artikel.position) : ''}
+        ${oe.length ? `
+          <div>
+            <div class="num-label">OE-Referenzen</div>
+            <div class="chip-list">${oe.map((x) => `<span class="chip">${escapeHtml(x)}</span>`).join('')}</div>
+          </div>
         ` : ''}
-      </div>
-    `;
-    return card;
+        ${quellen.length ? quellenBlock(quellen) : ''}
+      `;
+      body.appendChild(div);
+    });
+    return karte;
   }
 
-  function buildRisikoCard(d) {
-    const card = document.createElement('article');
-    card.className = 'result-card';
-    card.style.animationDelay = '0.2s';
-    card.innerHTML = `
+  /* 7. Quellen und offene Einschränkungen */
+  function baueQuellenKarte(e) {
+    const karte = macheKarte(iconLink(), 'Quellen &amp; Einschränkungen', null, 0.35);
+    const body = karte.querySelector('.card-body');
+
+    const quellen = Array.isArray(e.quellen) ? e.quellen.filter((q) => String(q || '').trim()) : [];
+    const einschraenkungen = Array.isArray(e.offene_einschraenkungen)
+      ? e.offene_einschraenkungen.filter((x) => String(x || '').trim())
+      : [];
+
+    if (quellen.length) {
+      body.insertAdjacentHTML('beforeend', `
+        <div>
+          <div class="num-label">Quellen</div>
+          <div class="quellen-liste">
+            ${quellen.map((q) => `<div class="quelle-item">${escapeHtml(q)}</div>`).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    if (einschraenkungen.length) {
+      body.insertAdjacentHTML('beforeend', `
+        <div>
+          <div class="num-label">Offene Einschränkungen</div>
+          <ul class="liste">${einschraenkungen.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
+        </div>
+      `);
+    }
+
+    if (!quellen.length && !einschraenkungen.length) {
+      body.innerHTML = '<div class="muted">Keine Quellen und keine Einschränkungen angegeben.</div>';
+    }
+    return karte;
+  }
+
+  /* Zusätzlich: Status der Recherchewege */
+  function baueWegeKarte(e) {
+    const wege = (e && e.wege) || {};
+    const a = wege.a || {};
+    const b = wege.b || {};
+
+    const probleme = [];
+    if (a.verfuegbar === false) {
+      probleme.push({ titel: 'Weg A – Allgemeine Webrecherche', grund: a.grund });
+    }
+    if (b.verfuegbar === false) {
+      probleme.push({ titel: 'Weg B – Bilstein PartsFinder', grund: b.grund });
+    }
+    if (!probleme.length) return null;
+
+    const karte = macheKarte(iconWarn(), 'Hinweis zu den Recherchewegen', null, 0.4);
+    const body = karte.querySelector('.card-body');
+
+    probleme.forEach((p) => {
+      const div = document.createElement('div');
+      div.className = 'wege-item';
+      div.innerHTML = `
+        <span class="wege-titel">${escapeHtml(p.titel)}</span>
+        <span>${escapeHtml(wegGrundText(p.grund))}</span>
+      `;
+      body.appendChild(div);
+    });
+    return karte;
+  }
+
+  function wegGrundText(grund) {
+    const key = String(grund || '').trim();
+    if (!key) return 'Nicht verfügbar.';
+    if (WEG_GRUND_TEXTE[key]) return WEG_GRUND_TEXTE[key];
+    return 'Nicht verfügbar (Grund: ' + key + ').';
+  }
+
+  function baueSicherheitsHinweis() {
+    const div = document.createElement('div');
+    div.className = 'sicherheit-hinweis';
+    div.innerHTML = `${iconShield()}<span>Keine erfundenen Nummern, keine Passformzusage.</span>`;
+    return div;
+  }
+
+  function baueResetKarte() {
+    const wrap = document.createElement('div');
+    wrap.className = 'reset-wrap';
+    const button = baueButton('Neues Fahrzeug scannen', 'btn btn-primary btn-large', resetAlles);
+    button.insertAdjacentHTML('afterbegin', iconRefresh());
+    wrap.appendChild(button);
+    return wrap;
+  }
+
+  /* ============================================================
+     Bausteine / Hilfsfunktionen
+     ============================================================ */
+  function macheKarte(iconHtml, titel, badgeHtml, delay) {
+    const karte = document.createElement('article');
+    karte.className = 'result-card';
+    if (delay != null) karte.style.animationDelay = delay + 's';
+    karte.innerHTML = `
       <div class="card-head">
-        ${iconWarn()}
-        <h2>Risiken &amp; Hinweise</h2>
+        ${iconHtml}
+        <h2>${titel}</h2>
+        ${badgeHtml || ''}
       </div>
-      <div class="card-body">
-        ${d.risiken.map(r => `<div class="risiko-item">${escapeHtml(r)}</div>`).join('')}
-      </div>
+      <div class="card-body"></div>
     `;
-    return card;
+    return karte;
   }
 
-  function buildSchrittCard(d) {
-    const card = document.createElement('article');
-    card.className = 'result-card naechster-schritt-card';
-    card.style.animationDelay = '0.25s';
-    card.innerHTML = `
-      <div class="card-head">
-        ${iconNext()}
-        <h2>Nächster Schritt</h2>
-      </div>
-      <div class="card-body">
-        <div class="text-block">${escapeHtml(d.naechster_schritt || 'Keine Angabe.')}</div>
-      </div>
-    `;
-    return card;
+  function kvZeile(label, wert) {
+    return `<div class="row"><span class="label">${escapeHtml(label)}</span><span class="value">${escapeHtml(wert)}</span></div>`;
   }
 
-  function buildKundenantwortCard(d) {
-    const card = document.createElement('article');
-    card.className = 'result-card kundenantwort-card';
-    card.style.animationDelay = '0.3s';
-    card.innerHTML = `
-      <div class="card-head">
-        ${iconReply()}
-        <h2>Antwort an den Kunden</h2>
-      </div>
-      <div class="card-body">
-        <div class="text-block">${escapeHtml(d.kundenantwort)}</div>
-      </div>
-    `;
-    return card;
-  }
-
-  /* ===== Hilfsfunktionen ===== */
-
-  function hasList(v) {
-    return Array.isArray(v) && v.some(x => String(x || '').trim().length > 0);
-  }
-
-  function numSection(label, items, highlight) {
-    if (!hasList(items)) return '';
+  function quellenBlock(quellen) {
     return `
-      <div class="num-row" ${highlight ? 'style="border-color:rgba(52,211,153,0.3);background:rgba(52,211,153,0.05);"' : ''}>
-        <div class="num-label">${label}</div>
-        <div class="num-value">${items.map(escapeHtml).join(' · ')}</div>
+      <div>
+        <div class="num-label">Quellen</div>
+        <div class="quellen-liste">
+          ${quellen.map((q) => `<div class="quelle-item">${escapeHtml(q)}</div>`).join('')}
+        </div>
       </div>
     `;
-  }
-
-  function rowIf(label, value) {
-    if (!value) return '';
-    return kv(label, value);
-  }
-
-  function kv(label, value) {
-    return `<div class="row"><span class="label">${label}</span><span class="value">${escapeHtml(value)}</span></div>`;
   }
 
   function escapeHtml(str) {
@@ -363,27 +1031,38 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
-  /* ===== Icons ===== */
-
+  /* ============================================================
+     Icons
+     ============================================================ */
   function iconCar() {
     return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 13l1.5-4.5A2 2 0 018.4 7h7.2a2 2 0 011.9 1.5L19 13M5 13h14M5 13v5a1 1 0 001 1h1a1 1 0 001-1v-1h8v1a1 1 0 001 1h1a1 1 0 001-1v-5" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="7.5" cy="15.5" r="1" fill="currentColor"/><circle cx="16.5" cy="15.5" r="1" fill="currentColor"/></svg>`;
   }
   function iconPart() {
     return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
   }
+  function iconSearch() {
+    return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.7"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+  }
   function iconNumbers() {
     return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+  }
+  function iconBox() {
+    return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 8l9-4 9 4v8l-9 4-9-4V8z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3 8l9 4 9-4M12 12v8" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+  }
+  function iconLink() {
+    return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M10 14a4 4 0 005.7 0l2.3-2.3a4 4 0 00-5.7-5.7l-1 1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M14 10a4 4 0 00-5.7 0L6 12.3a4 4 0 005.7 5.7l1-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
   }
   function iconWarn() {
     return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="color:var(--warn);"><path d="M12 3l9 16H3L12 3z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 10v5M12 17h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
   }
-  function iconNext() {
-    return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="color:var(--info);"><path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  function iconShield() {
+    return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3l7 3v6c0 4.2-2.9 7.7-7 9-4.1-1.3-7-4.8-7-9V6l7-3z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.5 12l1.8 1.8L15 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   }
-  function iconReply() {
-    return `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 17H5a2 2 0 01-2-2V7a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-4l-4 4v-4z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+  function iconRefresh() {
+    return `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="icon"><path d="M20 12a8 8 0 10-2.3 5.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 6v5h-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   }
 })();
