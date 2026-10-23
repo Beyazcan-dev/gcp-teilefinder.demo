@@ -39,7 +39,7 @@ const BILSTEIN_AKTIV = process.env.BILSTEIN_ENABLED !== 'false';
 // Startwerte sind konfigurierbar. Die verfügbaren NVIDIA-Reasoning-Modelle
 // antworten real in etwa 25-50 s, daher sind die Vorgaben entsprechend gesetzt.
 const LIMITS = {
-  ocrMs: Number(process.env.LIMIT_OCR_MS) || 90000,
+  ocrMs: Number(process.env.LIMIT_OCR_MS) || 300000,
   pruefungMs: Number(process.env.LIMIT_PRUEFUNG_MS) || 60000,
   recherchePfadMs: Number(process.env.LIMIT_RECHERCHE_PFAD_MS) || 120000,
   abschlussMs: Number(process.env.LIMIT_ABSCHLUSS_MS) || 90000,
@@ -203,6 +203,71 @@ async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, 
     }
     logErr(vorgangsId, `Modellaufruf endgültig fehlgeschlagen | rolle=${rolle} modell=${modell} status=${status || 'n/a'}${signal?.aborted ? ' (Gesamtvorgang abgebrochen)' : ''}`);
     throw err;
+  }
+}
+
+// OCR-Aufruf mit aktivem Reasoning und gestreamter NVIDIA-Antwort.
+// Es wird ausschließlich delta.content zum fertigen Antworttext zusammengesetzt –
+// Reasoning (delta.reasoning_content) wird NICHT als Ergebnis verwendet.
+// Kein automatischer Wiederholungsversuch; festes Zeitlimit für den gesamten
+// Vorgang (inkl. Stream-Lesen).
+async function ocrAufrufStreaming({ modell, system, inhalt, maxTokens = 16384, signal, ms = 300000, vorgangsId = '' }) {
+  const start = Date.now();
+  const limit = mitZeitlimit(signal, ms);
+  let text = '';
+  let reasoningLaenge = 0;
+  let stuecke = 0;
+  let finishReason = '';
+  let usage = null;
+
+  try {
+    const messages = [];
+    if (system) messages.push({ role: 'system', content: system });
+    messages.push({ role: 'user', content: inhalt });
+
+    const stream = await openai.chat.completions.create(
+      {
+        model: modell,
+        messages,
+        max_tokens: maxTokens,
+        temperature: 0.1,
+        stream: true,
+        stream_options: { include_usage: true },
+        chat_template_kwargs: { enable_thinking: true },
+      },
+      { signal: limit.signal }
+    );
+
+    for await (const chunk of stream) {
+      if (chunk && chunk.usage) usage = chunk.usage;
+      const wahl = (chunk && chunk.choices && chunk.choices[0]) || null;
+      if (!wahl) continue;
+      stuecke += 1;
+      if (wahl.finish_reason) finishReason = wahl.finish_reason;
+      const delta = wahl.delta || {};
+      // Nur delta.content zählt; Reasoning wird verworfen.
+      if (typeof delta.content === 'string') text += delta.content;
+      if (typeof delta.reasoning_content === 'string') reasoningLaenge += delta.reasoning_content.length;
+    }
+
+    logInfo(
+      vorgangsId,
+      `OCR-Stream ok | rolle=ocr modell=${modell} status=200 dauer=${Date.now() - start}ms stuecke=${stuecke}` +
+        ` finish_reason=${finishReason || 'n/a'} content_laenge=${text.length} reasoning_laenge=${reasoningLaenge}` +
+        ` tokens_ein=${usage?.prompt_tokens ?? 'n/a'} tokens_aus=${usage?.completion_tokens ?? 'n/a'} tokens_gesamt=${usage?.total_tokens ?? 'n/a'}`
+    );
+    return text;
+  } catch (err) {
+    const det = modellFehlerDetails(err);
+    logErr(
+      vorgangsId,
+      `OCR-Stream fehlgeschlagen | rolle=ocr modell=${modell} dauer=${Date.now() - start}ms` +
+        ` status=${det.status} typ=${det.typ} code=${det.code} request_id=${det.requestId}` +
+        ` meldung="${det.meldung}"${det.ursache ? ` ursache="${det.ursache}"` : ''}`
+    );
+    throw err;
+  } finally {
+    limit.fertig();
   }
 }
 
@@ -461,14 +526,13 @@ Antworte NUR mit JSON in dieser Form:
     inhalt.unshift({ type: 'image_url', image_url: { url: `data:${mime};base64,${image}` } });
   }
 
-  const antwort = await modellAufruf({
+  const antwort = await ocrAufrufStreaming({
     modell: MODELLE.ocr,
     system: SYSTEM_GCP,
     inhalt,
-    maxTokens: 4000,
+    maxTokens: 16384,
     signal,
     ms: LIMITS.ocrMs,
-    rolle: 'ocr',
     vorgangsId,
   });
 
