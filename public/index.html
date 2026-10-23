@@ -77,6 +77,9 @@
       <div class="field">
         <label for="teilewunsch">Teilewunsch</label>
         <textarea id="teilewunsch" rows="2" placeholder="z. B. Achsmanschette außen vorne"></textarea>
+        <p id="teilewunschSperre" class="field-hint field-hint-sperre" hidden>
+          Teilewunsch erst möglich, nachdem du die Fahrzeugdaten aus dem Foto bestätigt hast.
+        </p>
       </div>
 
       <p id="eingabeHinweis" class="hinweis-box" hidden></p>
@@ -121,12 +124,12 @@
     <footer class="app-footer">Made by Beyaz Can Tilki</footer>
   </main>
 
-  <!-- ===== C) FIN-Bestätigung ===== -->
-  <div id="finModal" class="modal-overlay" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="finModalTitel">
-      <h2 id="finModalTitel" class="modal-titel">FIN überprüfen</h2>
-      <div id="finModalInhalt" class="modal-body"></div>
-      <div id="finModalActions" class="modal-actions"></div>
+  <!-- ===== C) Fahrzeugdaten-Bestätigung nach Foto ===== -->
+  <div id="fahrzeugModal" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fahrzeugModalTitel">
+      <h2 id="fahrzeugModalTitel" class="modal-titel">Fahrzeugdaten überprüfen</h2>
+      <div id="fahrzeugModalInhalt" class="modal-body"></div>
+      <div id="fahrzeugModalActions" class="modal-actions"></div>
     </div>
   </div>
 

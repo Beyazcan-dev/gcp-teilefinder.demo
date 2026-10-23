@@ -15,6 +15,7 @@
   const previewImg = ein('previewImg');
   const removeImgBtn = ein('removeImgBtn');
   const teilewunsch = ein('teilewunsch');
+  const teilewunschSperre = ein('teilewunschSperre');
   const hsnInput = ein('hsn');
   const tsnInput = ein('tsn');
   const suchenBtn = ein('suchenBtn');
@@ -32,9 +33,9 @@
 
   const ergebnisAnsicht = ein('ergebnisAnsicht');
 
-  const finModal = ein('finModal');
-  const finModalInhalt = ein('finModalInhalt');
-  const finModalActions = ein('finModalActions');
+  const fahrzeugModal = ein('fahrzeugModal');
+  const fahrzeugModalInhalt = ein('fahrzeugModalInhalt');
+  const fahrzeugModalActions = ein('fahrzeugModalActions');
 
   const klaerungModal = ein('klaerungModal');
   const klaerungFrage = ein('klaerungFrage');
@@ -48,10 +49,11 @@
   let lauf = 0;                     // Zähler-Token gegen verspätete Antworten
   let aborter = null;               // aktueller AbortController
   let abgebrochenDurchNutzer = false;
-  let neustartNachFoto = false;     // nach "Neues Foto" automatisch erneut starten
+  let laufModus = '';               // 'foto' | 'suche'
 
   let hatteFoto = false;
   let fahrzeugdaten = null;
+  let fotoBestaetigt = false;       // Fahrzeugdaten des aktuellen Fotos bestätigt
   let freigabeTeilewunsch = null;   // finale, valide Prüfung
   let teilewunschAktuell = '';
   let klaerungsrunden = 0;
@@ -59,7 +61,7 @@
   let finUnsicher = false;
   let letzterFortschritt = '';
 
-  let aktiverFinResolver = null;
+  let aktiverFahrzeugResolver = null;
   let aktiverKlaerungResolver = null;
 
   const MAX_KLAERUNGSRUNDEN = 3;
@@ -74,12 +76,8 @@
   fileInput.addEventListener('change', (e) => handleFile(e.target.files && e.target.files[0]));
 
   removeImgBtn.addEventListener('click', () => {
-    currentImage = null;
-    previewImg.src = '';
-    previewWrap.hidden = true;
-    cameraInput.value = '';
-    fileInput.value = '';
-    neustartNachFoto = false;
+    fotoVerwerfen();
+    zeigeEingabeHinweis('Foto entfernt. Du kannst ohne Foto mit HSN und TSN fortfahren.');
   });
 
   function handleFile(file) {
@@ -107,13 +105,117 @@
       currentImage = { data: base64, mime };
       previewImg.src = dataUrl;
       previewWrap.hidden = false;
-      if (neustartNachFoto) {
-        neustartNachFoto = false;
-        starteVorgang();
-      }
+      pruefeFotoUndBestaetige();
     };
     reader.onerror = () => zeigeError('Das Bild konnte nicht gelesen werden.');
     reader.readAsDataURL(file);
+  }
+
+  function fotoVerwerfen() {
+    currentImage = null;
+    fotoBestaetigt = false;
+    previewImg.src = '';
+    previewWrap.hidden = true;
+    cameraInput.value = '';
+    fileInput.value = '';
+    fahrzeugdaten = null;
+    finFinal = '';
+    finUnsicher = false;
+    sperreTeilewunsch(false);
+  }
+
+  function sperreTeilewunsch(sperren) {
+    teilewunsch.disabled = sperren;
+    suchenBtn.disabled = sperren;
+    teilewunschSperre.hidden = !sperren;
+  }
+
+  /* ============================================================
+     Foto prüfen: Fahrzeugdaten anzeigen, bestätigen oder ablehnen
+     ============================================================ */
+  async function pruefeFotoUndBestaetige() {
+    if (!currentImage) return;
+
+    const meinLauf = ++lauf;
+    laufModus = 'foto';
+    abgebrochenDurchNutzer = false;
+    if (aborter) aborter.abort();
+    aborter = new AbortController();
+
+    fotoBestaetigt = false;
+    fahrzeugdaten = null;
+    finFinal = '';
+    finUnsicher = false;
+
+    errorSection.hidden = true;
+    eingabeHinweis.hidden = true;
+    eingabeHinweis.textContent = '';
+    ergebnisAnsicht.hidden = true;
+    ergebnisAnsicht.innerHTML = '';
+    hinweisBereich.hidden = true;
+    hinweisBereich.innerHTML = '';
+    fortschrittListe.innerHTML = '';
+    letzterFortschritt = '';
+
+    sperreTeilewunsch(true);
+    eingabeAnsicht.hidden = true;
+    loadingSection.hidden = false;
+    setzeLadetext('Fahrzeugdaten werden gelesen');
+    fuegeFortschrittHinzu('Fahrzeugdaten werden gelesen');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    try {
+      const antwort = await fetch('/api/analyse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: currentImage.data, imageMime: currentImage.mime }),
+        signal: aborter.signal,
+      });
+      if (meinLauf !== lauf) return;
+
+      const json = await antwort.json().catch(() => ({}));
+      if (meinLauf !== lauf) return;
+
+      if (!antwort.ok || !json || !json.fahrzeugdaten) {
+        zurueckZurEingabe((json && json.fehler) || 'Die Fahrzeugdaten konnten nicht gelesen werden.');
+        return;
+      }
+
+      const gelesen = json.fahrzeugdaten;
+      loadingSection.hidden = true;
+      eingabeAnsicht.hidden = false;
+
+      const aktion = await oeffneFahrzeugModal(gelesen);
+      if (meinLauf !== lauf) return;
+
+      if (aktion === 'bestaetigen') {
+        fahrzeugdaten = gelesen;
+        fotoBestaetigt = true;
+        finFinal = gelesen.fin_lesbar === true && gelesen.fin ? String(gelesen.fin) : '';
+        finUnsicher = gelesen.fin_unsicher === true;
+        sperreTeilewunsch(false);
+        zeigeEingabeHinweis(
+          finFinal
+            ? 'Fahrzeugdaten bestätigt. Bitte jetzt den Teilewunsch eingeben.'
+            : 'Fahrzeugdaten bestätigt (ohne FIN). Bitte jetzt den Teilewunsch eingeben.'
+        );
+        teilewunsch.focus();
+        return;
+      }
+
+      // Ablehnung: Foto verwerfen und erneut aufnehmen lassen
+      fotoVerwerfen();
+      zeigeEingabeHinweis(
+        'Foto abgelehnt. Bitte den Fahrzeugschein erneut aufnehmen – vollständig, scharf und ohne Spiegelung.',
+        'warn'
+      );
+      cameraInput.click();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      if (meinLauf !== lauf) return;
+      if (abgebrochenDurchNutzer || (err && err.name === 'AbortError')) return;
+      zurueckZurEingabe('Die Anfrage ist fehlgeschlagen. Bitte erneut versuchen.');
+    }
   }
 
   /* ============================================================
@@ -129,6 +231,7 @@
   });
 
   abbrechenBtn.addEventListener('click', () => {
+    const warFotoPruefung = laufModus === 'foto';
     abgebrochenDurchNutzer = true;
     lauf += 1;
     if (aborter) {
@@ -136,7 +239,12 @@
       aborter = null;
     }
     beendeLaufen();
-    zeigeEingabeHinweis('Vorgang abgebrochen.');
+    if (warFotoPruefung) {
+      fotoVerwerfen();
+      zeigeEingabeHinweis('Foto-Prüfung abgebrochen. Bitte den Fahrzeugschein erneut aufnehmen.', 'warn');
+    } else {
+      zeigeEingabeHinweis('Vorgang abgebrochen.');
+    }
   });
 
   errorCloseBtn.addEventListener('click', () => {
@@ -144,6 +252,11 @@
   });
 
   async function starteVorgang() {
+    if (currentImage && !fotoBestaetigt) {
+      zeigeError('Bitte bestätige zuerst die Fahrzeugdaten aus dem Foto.');
+      return;
+    }
+
     const wunsch = teilewunsch.value.trim();
     if (!wunsch) {
       zeigeError('Bitte gib zuerst deinen Teilewunsch ein.');
@@ -157,19 +270,24 @@
       return;
     }
 
+    // Bei bestätigtem Foto liegen die Fahrzeugdaten bereits vor.
+    const nutzeBestaetigteDaten = Boolean(currentImage && fotoBestaetigt && fahrzeugdaten);
+
     const meinLauf = ++lauf;
+    laufModus = 'suche';
     abgebrochenDurchNutzer = false;
     if (aborter) aborter.abort();
     aborter = new AbortController();
 
     hatteFoto = Boolean(currentImage);
-    fahrzeugdaten = null;
+    if (!nutzeBestaetigteDaten) {
+      fahrzeugdaten = null;
+      finFinal = '';
+      finUnsicher = false;
+    }
     freigabeTeilewunsch = null;
     teilewunschAktuell = wunsch;
     klaerungsrunden = 0;
-    finFinal = '';
-    finUnsicher = false;
-    neustartNachFoto = false;
 
     errorSection.hidden = true;
     eingabeHinweis.hidden = true;
@@ -183,61 +301,39 @@
 
     eingabeAnsicht.hidden = true;
     loadingSection.hidden = false;
-    setzeLadetext('Fahrzeugdaten werden gelesen');
-    fuegeFortschrittHinzu('Fahrzeugdaten werden gelesen');
+    if (nutzeBestaetigteDaten) {
+      setzeLadetext('Teilewunsch wird geprüft');
+    } else {
+      setzeLadetext('Fahrzeugdaten werden gelesen');
+      fuegeFortschrittHinzu('Fahrzeugdaten werden gelesen');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     try {
-      /* ---------- Schritt B: Fahrzeugdaten lesen ---------- */
-      const body = {};
-      if (currentImage) {
-        body.image = currentImage.data;
-        body.imageMime = currentImage.mime;
-      }
-      if (hsn) body.hsn = hsn;
-      if (tsn) body.tsn = tsn;
+      /* ---------- Schritt B: Fahrzeugdaten lesen (nur ohne bestätigtes Foto) ---------- */
+      if (!nutzeBestaetigteDaten) {
+        const body = {};
+        if (hsn) body.hsn = hsn;
+        if (tsn) body.tsn = tsn;
 
-      const antwort = await fetch('/api/analyse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: aborter.signal,
-      });
-      if (meinLauf !== lauf) return;
+        const antwort = await fetch('/api/analyse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: aborter.signal,
+        });
+        if (meinLauf !== lauf) return;
 
-      const json = await antwort.json().catch(() => ({}));
-      if (meinLauf !== lauf) return;
+        const json = await antwort.json().catch(() => ({}));
+        if (meinLauf !== lauf) return;
 
-      if (!antwort.ok || !json || !json.fahrzeugdaten) {
-        zurueckZurEingabe((json && json.fehler) || 'Die Fahrzeugdaten konnten nicht gelesen werden.');
-        return;
-      }
-      fahrzeugdaten = json.fahrzeugdaten;
-
-      /* ---------- Schritt C: FIN-Bestätigung ---------- */
-      if (hatteFoto) {
-        if (fahrzeugdaten.fin_lesbar === true && fahrzeugdaten.fin) {
-          const aktion = await oeffneFinModal(fahrzeugdaten.fin, fahrzeugdaten.fin_unsicher === true);
-          if (meinLauf !== lauf) return;
-          if (aktion === 'bestaetigen') {
-            finFinal = String(fahrzeugdaten.fin);
-            finUnsicher = fahrzeugdaten.fin_unsicher === true;
-          } else if (aktion === 'neues_foto') {
-            neuesFotoStarten();
-            return;
-          } else {
-            return; // abgebrochen
-          }
-        } else {
-          const aktion = await oeffneFinModalNichtLesbar();
-          if (meinLauf !== lauf) return;
-          if (aktion === 'neues_foto') {
-            neuesFotoStarten();
-            return;
-          }
-          if (aktion !== 'ohne_fin') return;
+        if (!antwort.ok || !json || !json.fahrzeugdaten) {
+          zurueckZurEingabe((json && json.fehler) || 'Die Fahrzeugdaten konnten nicht gelesen werden.');
+          return;
         }
-      } else {
+        fahrzeugdaten = json.fahrzeugdaten;
+
+        /* ---------- Schritt C: Hinweis ohne FIN ---------- */
         zeigeHinweis('Ohne FIN ist die Zuordnung des Teils eingeschränkt. HSN und TSN werden nicht erfunden oder ergänzt.');
       }
 
@@ -395,100 +491,81 @@
   }
 
   /* ============================================================
-     Modals (C: FIN, D: Rückfrage)
+     Modals (C: Fahrzeugdaten, D: Rückfrage)
      ============================================================ */
-  function oeffneFinModal(fin, unsicher) {
+  function oeffneFahrzeugModal(fz) {
     return new Promise((resolve) => {
       let erledigt = false;
       let onKey = null;
       const fertig = (aktion) => {
         if (erledigt) return;
         erledigt = true;
-        aktiverFinResolver = null;
+        aktiverFahrzeugResolver = null;
         if (onKey) document.removeEventListener('keydown', onKey);
-        finModal.hidden = true;
-        finModalInhalt.innerHTML = '';
-        finModalActions.innerHTML = '';
+        fahrzeugModal.hidden = true;
+        fahrzeugModalInhalt.innerHTML = '';
+        fahrzeugModalActions.innerHTML = '';
         resolve(aktion);
       };
-      aktiverFinResolver = fertig;
+      aktiverFahrzeugResolver = fertig;
 
       onKey = (e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          fertig('neues_foto');
+          fertig('ablehnen');
         }
       };
       document.addEventListener('keydown', onKey);
 
-      const big = document.createElement('div');
-      big.className = 'fin-big';
-      big.textContent = fin;
-      finModalInhalt.appendChild(big);
+      const fin = fz && fz.fin_lesbar === true && fz.fin ? String(fz.fin) : '';
+      const markeModell = [fz && fz.hersteller, fz && fz.fahrzeugtyp]
+        .map((x) => (x == null ? '' : String(x).trim()))
+        .filter(Boolean)
+        .join(' ');
+      const zeilen = [
+        ['FIN', fin || 'nicht erkannt'],
+        ['HSN', fz && fz.hsn],
+        ['TSN', fz && fz.tsn],
+        ['Baujahr / Erstzulassung', fz && fz.erstzulassung],
+        ['Marke / Modell', markeModell],
+      ];
+
+      const liste = document.createElement('div');
+      liste.className = 'fz-liste';
+      zeilen.forEach(([label, wert]) => {
+        const roh = wert == null ? '' : String(wert).trim();
+        const wertText = roh || 'nicht erkannt';
+        const row = document.createElement('div');
+        row.className = 'fz-row';
+        row.innerHTML = `
+          <span class="fz-label">${escapeHtml(label)}</span>
+          <span class="fz-wert${roh ? '' : ' fz-wert-leer'}">${escapeHtml(wertText)}</span>
+        `;
+        liste.appendChild(row);
+      });
+      fahrzeugModalInhalt.appendChild(liste);
 
       const frage = document.createElement('p');
       frage.className = 'modal-frage';
-      frage.textContent = 'Ist diese FIN richtig?';
-      finModalInhalt.appendChild(frage);
+      frage.textContent = 'Sind diese Fahrzeugdaten richtig?';
+      fahrzeugModalInhalt.appendChild(frage);
 
-      if (unsicher) {
+      const unsicher = Array.isArray(fz && fz.unsichere_werte)
+        ? fz.unsichere_werte.filter((x) => String(x || '').trim())
+        : [];
+      if ((fz && fz.fin_unsicher === true) || unsicher.length) {
         const warn = document.createElement('p');
         warn.className = 'modal-warn';
-        warn.textContent = 'FIN unsicher gelesen – bitte genau abgleichen.';
-        finModalInhalt.appendChild(warn);
+        warn.textContent = 'Einige Werte wurden unsicher gelesen – bitte genau abgleichen.';
+        fahrzeugModalInhalt.appendChild(warn);
       }
 
       const bestaetigen = baueButton('Bestätigen', 'btn btn-primary', () => fertig('bestaetigen'));
-      const neuesFoto = baueButton('Neues Foto', 'btn btn-ghost', () => fertig('neues_foto'));
-      finModalActions.append(bestaetigen, neuesFoto);
+      const neuesFoto = baueButton('Neues Foto', 'btn btn-ghost', () => fertig('ablehnen'));
+      fahrzeugModalActions.append(bestaetigen, neuesFoto);
 
-      finModal.hidden = false;
+      fahrzeugModal.hidden = false;
       bestaetigen.focus();
-    });
-  }
-
-  function oeffneFinModalNichtLesbar() {
-    return new Promise((resolve) => {
-      let erledigt = false;
-      let onKey = null;
-      const fertig = (aktion) => {
-        if (erledigt) return;
-        erledigt = true;
-        aktiverFinResolver = null;
-        if (onKey) document.removeEventListener('keydown', onKey);
-        finModal.hidden = true;
-        finModalInhalt.innerHTML = '';
-        finModalActions.innerHTML = '';
-        resolve(aktion);
-      };
-      aktiverFinResolver = fertig;
-
-      onKey = (e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          fertig('neues_foto');
-        }
-      };
-      document.addEventListener('keydown', onKey);
-
-      const nachricht = document.createElement('p');
-      nachricht.className = 'modal-frage';
-      nachricht.textContent = 'FIN konnte nicht sicher gelesen werden.';
-      finModalInhalt.appendChild(nachricht);
-
-      const neuesFoto = baueButton('Neues Foto', 'btn btn-primary', () => fertig('neues_foto'));
-      finModalActions.appendChild(neuesFoto);
-
-      const hatKennung = Boolean(
-        (hsnInput.value.trim() || (fahrzeugdaten && fahrzeugdaten.hsn)) ||
-        (tsnInput.value.trim() || (fahrzeugdaten && fahrzeugdaten.tsn))
-      );
-      if (hatKennung) {
-        finModalActions.appendChild(baueButton('Ohne FIN fortfahren', 'btn btn-ghost', () => fertig('ohne_fin')));
-      }
-
-      finModal.hidden = false;
-      neuesFoto.focus();
     });
   }
 
@@ -515,15 +592,15 @@
     resolver(text);
   });
 
-  function schliesseFinModal() {
-    if (aktiverFinResolver) {
-      const resolver = aktiverFinResolver;
-      aktiverFinResolver = null;
+  function schliesseFahrzeugModal() {
+    if (aktiverFahrzeugResolver) {
+      const resolver = aktiverFahrzeugResolver;
+      aktiverFahrzeugResolver = null;
       resolver('abgebrochen');
     }
-    finModal.hidden = true;
-    finModalInhalt.innerHTML = '';
-    finModalActions.innerHTML = '';
+    fahrzeugModal.hidden = true;
+    fahrzeugModalInhalt.innerHTML = '';
+    fahrzeugModalActions.innerHTML = '';
   }
 
   function schliesseKlaerungModal() {
@@ -551,7 +628,7 @@
     loadingSection.hidden = true;
     eingabeAnsicht.hidden = false;
     aborter = null;
-    schliesseFinModal();
+    schliesseFahrzeugModal();
     schliesseKlaerungModal();
   }
 
@@ -562,32 +639,6 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  function neuesFotoStarten() {
-    lauf += 1;
-    beendeLaufen();
-
-    fahrzeugdaten = null;
-    freigabeTeilewunsch = null;
-    finFinal = '';
-    finUnsicher = false;
-    hatteFoto = false;
-    klaerungsrunden = 0;
-    teilewunschAktuell = teilewunsch.value.trim();
-
-    currentImage = null;
-    previewImg.src = '';
-    previewWrap.hidden = true;
-    cameraInput.value = '';
-    fileInput.value = '';
-
-    fortschrittListe.innerHTML = '';
-    letzterFortschritt = '';
-
-    neustartNachFoto = true;
-    cameraInput.click();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
-
   function resetAlles() {
     lauf += 1;
     if (aborter) {
@@ -595,12 +646,13 @@
       aborter = null;
     }
     abgebrochenDurchNutzer = false;
-    neustartNachFoto = false;
+    laufModus = '';
 
-    schliesseFinModal();
+    schliesseFahrzeugModal();
     schliesseKlaerungModal();
 
     currentImage = null;
+    fotoBestaetigt = false;
     previewImg.src = '';
     previewWrap.hidden = true;
     cameraInput.value = '';
@@ -617,6 +669,7 @@
     finFinal = '';
     finUnsicher = false;
     hatteFoto = false;
+    sperreTeilewunsch(false);
 
     ergebnisAnsicht.hidden = true;
     ergebnisAnsicht.innerHTML = '';

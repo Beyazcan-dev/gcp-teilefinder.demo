@@ -949,20 +949,53 @@ body {
   gap: 10px;
 }
 
-.fin-big {
+/* Fahrzeugdaten im Bestätigungs-Modal */
+.fz-liste {
   width: 100%;
-  padding: 16px 14px;
-  border-radius: 14px;
-  background: rgba(139, 92, 246, 0.1);
-  border: 1px solid rgba(167, 139, 250, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fz-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--glass-border);
+}
+
+.fz-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-faint);
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.fz-wert {
   font-family: 'SF Mono', 'Consolas', monospace;
-  font-size: 1.5rem;
-  font-weight: 800;
-  letter-spacing: 0.12em;
+  font-size: 0.98rem;
+  font-weight: 700;
   color: var(--text);
-  word-break: break-all;
-  text-align: center;
-  text-shadow: 0 0 22px rgba(167, 139, 250, 0.5);
+  text-align: right;
+  word-break: break-word;
+}
+
+.fz-wert-leer {
+  font-family: inherit;
+  font-weight: 500;
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+/* Sperrhinweis unter dem Teilewunsch */
+.field-hint-sperre {
+  margin-top: 2px;
+  color: var(--warn);
 }
 
 /* Rückfrage: schwarzer Hintergrund, weiße Schrift, roter Rand */
