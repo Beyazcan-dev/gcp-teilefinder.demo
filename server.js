@@ -210,7 +210,7 @@ async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, 
 // Es wird ausschließlich delta.content zum fertigen Antworttext zusammengesetzt –
 // Reasoning (delta.reasoning_content) wird NICHT als Ergebnis verwendet.
 // Kein automatischer Wiederholungsversuch; festes Zeitlimit für den gesamten
-// Vorgang (inkl. Stream-Lesen).
+// Vorgang (inkl. Stream-Lesen). Kein temperature-Parameter (wie im lokalen Test).
 async function ocrAufrufStreaming({ modell, system, inhalt, maxTokens = 16384, signal, ms = 300000, vorgangsId = '' }) {
   const start = Date.now();
   const limit = mitZeitlimit(signal, ms);
@@ -230,7 +230,6 @@ async function ocrAufrufStreaming({ modell, system, inhalt, maxTokens = 16384, s
         model: modell,
         messages,
         max_tokens: maxTokens,
-        temperature: 0.1,
         stream: true,
         stream_options: { include_usage: true },
         chat_template_kwargs: { enable_thinking: true },
@@ -249,14 +248,6 @@ async function ocrAufrufStreaming({ modell, system, inhalt, maxTokens = 16384, s
       if (typeof delta.content === 'string') text += delta.content;
       if (typeof delta.reasoning_content === 'string') reasoningLaenge += delta.reasoning_content.length;
     }
-
-    logInfo(
-      vorgangsId,
-      `OCR-Stream ok | rolle=ocr modell=${modell} status=200 dauer=${Date.now() - start}ms stuecke=${stuecke}` +
-        ` finish_reason=${finishReason || 'n/a'} content_laenge=${text.length} reasoning_laenge=${reasoningLaenge}` +
-        ` tokens_ein=${usage?.prompt_tokens ?? 'n/a'} tokens_aus=${usage?.completion_tokens ?? 'n/a'} tokens_gesamt=${usage?.total_tokens ?? 'n/a'}`
-    );
-    return text;
   } catch (err) {
     const det = modellFehlerDetails(err);
     logErr(
@@ -269,6 +260,22 @@ async function ocrAufrufStreaming({ modell, system, inhalt, maxTokens = 16384, s
   } finally {
     limit.fertig();
   }
+
+  // Nach dem Stream-Lesen: ausgeschöpftes Ausgabebudget hat Vorrang vor Teiltext.
+  if (finishReason === 'length') {
+    logErr(vorgangsId, `OCR-Tokenlimit erreicht | finish_reason=length content_laenge=${text.length} reasoning_laenge=${reasoningLaenge}`);
+    const fehler = new Error('OCR-Tokenlimit erreicht');
+    fehler.code = 'ocr_tokenlimit';
+    throw fehler;
+  }
+
+  logInfo(
+    vorgangsId,
+    `OCR-Stream ok | rolle=ocr modell=${modell} status=200 dauer=${Date.now() - start}ms stuecke=${stuecke}` +
+      ` finish_reason=${finishReason || 'n/a'} content_laenge=${text.length} reasoning_laenge=${reasoningLaenge}` +
+      ` tokens_ein=${usage?.prompt_tokens ?? 'n/a'} tokens_aus=${usage?.completion_tokens ?? 'n/a'} tokens_gesamt=${usage?.total_tokens ?? 'n/a'}`
+  );
+  return text;
 }
 
 // Robuste JSON-Extraktion aus Modellantworten.
@@ -495,20 +502,15 @@ Gib ausschließlich das verlangte JSON-Objekt zurück. Kein Markdown, kein Text 
 
 // Rolle 1: OCR / Fahrzeugdatenextraktion
 async function rolleFahrzeugdaten({ image, imageMime, hsn, tsn }, signal, vorgangsId = '') {
-  const text = `Extrahiere die Fahrzeugdaten aus dem beigefügten Fahrzeugschein-Bild (falls vorhanden).
-Manuell vom Nutzer eingegebene, bereits bestätigte Werte:
-HSN: ${hsn || '(keine)'}
-TSN: ${tsn || '(keine)'}
-
-Erfinde keine Werte. Ergänze unlesbare Zeichen nicht durch Raten.
-Setze Erstzulassung nicht mit dem Produktionsdatum gleich.
-Übernimm manuell eingegebene HSN/TSN unverändert.
-
-Antworte NUR mit JSON in dieser Form:
+  // OCR läuft bewusst ohne allgemeinen SYSTEM_GCP-Prompt und ohne eigenen System-Prompt.
+  const hinweis = `Lies ausschließlich die Fahrzeugdaten aus dem Fahrzeugschein ab.
+Nicht recherchieren, nicht ergänzen, keine Zeichen erraten.
+Unlesbare Werte bleiben leer. Erstzulassung ist kein Produktionsdatum.
+Gib ausschließlich dieses JSON mit diesen Schlüsseln zurück:
 {
   "fin": "",
-  "fin_unsicher": false,
   "fin_lesbar": false,
+  "fin_unsicher": false,
   "hsn": "",
   "tsn": "",
   "hersteller": "",
@@ -518,17 +520,20 @@ Antworte NUR mit JSON in dieser Form:
   "leistung": "",
   "hubraum": "",
   "unsichere_werte": []
-}`;
+}
+fin_lesbar ist true, wenn eine FIN ausgelesen wurde.
+Bei unsicheren FIN-Zeichen fin_unsicher=true setzen und nicht raten.
+Unsichere Felder in unsichere_werte aufführen.`;
 
-  const inhalt = [{ type: 'text', text }];
+  // User-Nachricht: zuerst der kurze Text, danach das Bild als image_url.
+  const inhalt = [{ type: 'text', text: hinweis }];
   if (image) {
     const mime = imageMime && /^image\/[a-z0-9.+-]+$/i.test(imageMime) ? imageMime : 'image/jpeg';
-    inhalt.unshift({ type: 'image_url', image_url: { url: `data:${mime};base64,${image}` } });
+    inhalt.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${image}` } });
   }
 
   const antwort = await ocrAufrufStreaming({
     modell: MODELLE.ocr,
-    system: SYSTEM_GCP,
     inhalt,
     maxTokens: 16384,
     signal,
@@ -558,8 +563,9 @@ Antworte NUR mit JSON in dieser Form:
     fin: finLesbar ? fin : '',
     fin_unsicher: finLesbar ? sicherBool(d.fin_unsicher) : false,
     fin_lesbar: finLesbar,
-    hsn: sicherString(d.hsn).trim() || hsn || '',
-    tsn: sicherString(d.tsn).trim() || tsn || '',
+    // Manuell eingegebene HSN/TSN haben Vorrang, sofern nicht leer.
+    hsn: (hsn || '').trim() || sicherString(d.hsn).trim(),
+    tsn: (tsn || '').trim() || sicherString(d.tsn).trim(),
     hersteller: sicherString(d.hersteller).trim(),
     fahrzeugtyp: sicherString(d.fahrzeugtyp).trim(),
     erstzulassung: sicherString(d.erstzulassung).trim(),
@@ -1196,6 +1202,7 @@ function uebersetzeFehler(err) {
   const status = err?.status || err?.response?.status || 0;
   const message = sicherString(err?.message);
   const code = sicherString(err?.code);
+  if (code === 'ocr_tokenlimit') return 'Die Fahrzeugdaten-Erkennung hat ihr Verarbeitungslimit erreicht. Bitte erneut versuchen oder Fahrzeugdaten manuell eingeben.';
   if (code === 'ocr_leer') return 'Die Fahrzeugdaten konnten nicht gelesen werden (leere KI-Antwort). Bitte erneut fotografieren.';
   if (code === 'ocr_json_ungueltig') return 'Die Fahrzeugdaten konnten nicht gelesen werden (ungültige KI-Antwort). Bitte erneut fotografieren.';
   if (status === 401 || status === 403) return 'NVIDIA-Schlüssel ungültig oder keine Berechtigung.';
