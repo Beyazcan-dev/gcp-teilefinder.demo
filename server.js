@@ -54,6 +54,10 @@ const LIMITS = {
 const openai = new OpenAI({
   apiKey: process.env.NVIDIA_API_KEY,
   baseURL: NVIDIA_BASE_URL,
+  // SDK-eigene Wiederholungen abschalten: Wiederholungen werden ausschließlich
+  // in modellAufruf() gesteuert (genau eine eigene Wiederholung). Sonst würden
+  // SDK-Retries (Standard 2) und die eigene Wiederholung mehrfach greifen.
+  maxRetries: 0,
 });
 
 /* ============================================================
@@ -104,7 +108,35 @@ function mitZeitlimit(signal, ms) {
   };
 }
 
-// Modellaufruf mit Zeitlimit und maximal einem Wiederholungsversuch bei 429/5xx.
+// Kürzt und bereinigt Fehlermeldungen für das Log (keine Schlüssel/Tokens/Bilder).
+function kuerzeMeldung(text, max = 300) {
+  let s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  s = s.replace(/nvapi-[A-Za-z0-9._-]+/gi, 'nvapi-***').replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer ***');
+  if (s.length > max) s = s.slice(0, max) + '…';
+  return s;
+}
+
+// Technische Fehlerdetails eines Modellaufrufs (ohne sensible Daten).
+function modellFehlerDetails(err) {
+  const status = err?.status ?? err?.response?.status ?? 'n/a';
+  const typ = err?.name || err?.constructor?.name || 'Unbekannt';
+  const code = err?.code ?? err?.error?.code ?? 'n/a';
+  const requestId =
+    err?.request_id ||
+    err?.error?.request_id ||
+    err?.headers?.['x-request-id'] ||
+    err?.headers?.['nvcf-reqid'] ||
+    err?.response?.headers?.['x-request-id'] ||
+    err?.response?.headers?.['nvcf-reqid'] ||
+    'n/a';
+  const meldung = kuerzeMeldung(err?.message);
+  const ursache = kuerzeMeldung(err?.cause?.message || err?.cause?.code || '');
+  return { status, typ, code, requestId, meldung, ursache };
+}
+
+// Modellaufruf mit Zeitlimit und maximal einem eigenen Wiederholungsversuch bei 429/5xx.
+// Die SDK-eigenen Retries sind deaktiviert (maxRetries: 0) – Wiederholungen werden
+// ausschließlich hier gesteuert.
 async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, ms = 30000, json = true, rolle = 'modell', vorgangsId = '' }) {
   const aufruf = async (versuch) => {
     const start = Date.now();
@@ -122,10 +154,32 @@ async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, 
         },
         { signal: limit.signal }
       );
-      const nachricht = res?.choices?.[0]?.message || {};
-      logInfo(vorgangsId, `Modellaufruf ok | rolle=${rolle} modell=${modell} status=200 dauer=${Date.now() - start}ms versuch=${versuch}`);
-      // Reasoning-Modelle liefern teils nur reasoning_content.
-      return String(nachricht.content || nachricht.reasoning_content || '');
+      const dauer = Date.now() - start;
+      const wahl = (res && res.choices && res.choices[0]) || {};
+      const nachricht = wahl.message || {};
+      const content = typeof nachricht.content === 'string' ? nachricht.content : '';
+      const reasoning = typeof nachricht.reasoning_content === 'string' ? nachricht.reasoning_content : '';
+      const usage = (res && res.usage) || {};
+      // Nur Metadaten protokollieren – niemals Antworttexte, Bilder oder FINs.
+      logInfo(
+        vorgangsId,
+        `Modellaufruf ok | rolle=${rolle} modell=${modell} versuch=${versuch} status=200 dauer=${dauer}ms` +
+          ` finish_reason=${wahl.finish_reason || 'n/a'} content_laenge=${content.length} reasoning_laenge=${reasoning.length}` +
+          ` tokens_ein=${usage.prompt_tokens ?? 'n/a'} tokens_aus=${usage.completion_tokens ?? 'n/a'} tokens_gesamt=${usage.total_tokens ?? 'n/a'}` +
+          ` request_id=${(res && res._request_id) || 'n/a'}`
+      );
+      // reasoning_content wird bewusst NICHT als Ersatz für das JSON-Ergebnis verwendet.
+      return content;
+    } catch (err) {
+      const dauer = Date.now() - start;
+      const det = modellFehlerDetails(err);
+      logErr(
+        vorgangsId,
+        `Modellaufruf fehlgeschlagen | rolle=${rolle} modell=${modell} versuch=${versuch} dauer=${dauer}ms` +
+          ` status=${det.status} typ=${det.typ} code=${det.code} request_id=${det.requestId}` +
+          ` meldung="${det.meldung}"${det.ursache ? ` ursache="${det.ursache}"` : ''}`
+      );
+      throw err;
     } finally {
       limit.fertig();
     }
@@ -143,7 +197,7 @@ async function modellAufruf({ modell, system, inhalt, maxTokens = 1200, signal, 
     // Läuft der Gesamtvorgang bereits ab, nicht erneut versuchen (Gesamtlimit einhalten).
     if (wiederholbar && !signal?.aborted) {
       const wartezeit = header ? Math.min(Number(header) * 1000 || 1000, 5000) : 1200;
-      logErr(vorgangsId, `Modellaufruf fehlgeschlagen | rolle=${rolle} modell=${modell} status=${status || 'n/a'} grund=${istTimeoutOderAbbruch ? 'timeout/abbruch' : 'serverfehler'} -> Wiederholung in ${wartezeit}ms`);
+      logErr(vorgangsId, `Modellaufruf Wiederholung | rolle=${rolle} modell=${modell} versuch=2/2 in=${wartezeit}ms (eigene Wiederholung, SDK-Retries aus)`);
       await new Promise((r) => setTimeout(r, wartezeit));
       return aufruf(2);
     }
@@ -418,7 +472,22 @@ Antworte NUR mit JSON in dieser Form:
     vorgangsId,
   });
 
-  const d = jsonAusText(antwort) || {};
+  // Leere Modellantwort ist ein eigener Fehlerfall und wird nicht zu {} verschluckt.
+  if (!String(antwort || '').trim()) {
+    logErr(vorgangsId, 'OCR-Antwort leer | content_laenge=0');
+    const fehler = new Error('Leere OCR-Antwort');
+    fehler.code = 'ocr_leer';
+    throw fehler;
+  }
+
+  // Ungültiges JSON erzeugt einen eindeutigen internen Fehlercode statt stiller {} .
+  const d = jsonAusText(antwort);
+  if (!d) {
+    logErr(vorgangsId, `OCR-Antwort ungültiges JSON | content_laenge=${String(antwort).length}`);
+    const fehler = new Error('OCR-Antwort ist kein gültiges JSON');
+    fehler.code = 'ocr_json_ungueltig';
+    throw fehler;
+  }
   const fin = sicherString(d.fin).trim();
   const finLesbar = sicherBool(d.fin_lesbar) && fin.length > 0;
   return {
@@ -857,7 +926,7 @@ app.post('/api/analyse', async (req, res) => {
     logInfo(vorgangsId, `Schritt Fahrzeugdaten Ende | dauer=${Date.now() - start}ms fin_lesbar=${daten.fin_lesbar}`);
     res.json({ vorgangsId, fahrzeugdaten: daten });
   } catch (err) {
-    logErr(vorgangsId, `POST /api/analyse fehlgeschlagen | dauer=${Date.now() - start}ms grund=${uebersetzeFehler(err)}`);
+    logErr(vorgangsId, `POST /api/analyse fehlgeschlagen | dauer=${Date.now() - start}ms code=${err?.code || 'n/a'} grund=${uebersetzeFehler(err)}`);
     res.status(502).json({ fehler: uebersetzeFehler(err), vorgangsId });
   }
 });
@@ -1062,6 +1131,9 @@ app.post('/api/recherche', async (req, res) => {
 function uebersetzeFehler(err) {
   const status = err?.status || err?.response?.status || 0;
   const message = sicherString(err?.message);
+  const code = sicherString(err?.code);
+  if (code === 'ocr_leer') return 'Die Fahrzeugdaten konnten nicht gelesen werden (leere KI-Antwort). Bitte erneut fotografieren.';
+  if (code === 'ocr_json_ungueltig') return 'Die Fahrzeugdaten konnten nicht gelesen werden (ungültige KI-Antwort). Bitte erneut fotografieren.';
   if (status === 401 || status === 403) return 'NVIDIA-Schlüssel ungültig oder keine Berechtigung.';
   if (status === 402 || /credit|insufficient/i.test(message)) return 'NVIDIA-Kontingent aufgebraucht.';
   if (status === 429) return 'NVIDIA-Limit erreicht. Bitte später erneut versuchen.';
