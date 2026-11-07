@@ -78,9 +78,13 @@ Zusätzlich zum öffentlichen Teilefinder gibt es drei neue Seiten:
 
 | Route | Zugriff | Zweck |
 | --- | --- | --- |
+| `/` | öffentlich | Weiterleitung nach Anmeldung: nicht angemeldet → `/login`, `staff` → `/staff`, `customer` → `/customer` |
 | `/login` | öffentlich | Anmeldung mit E-Mail und Passwort |
 | `/staff` | nur `staff` | Mitarbeiter-Dashboard (Übersicht, Chats/Anfragen, Kunden, Fahrzeuge, Historie) |
 | `/customer` | nur `customer` | Kundenportal (Platzhalter: „Fahrzeugschein scannen“) |
+
+> Die frühere öffentliche Startseite (`public/index.html`) ist nicht mehr erreichbar. `/` und
+> `/index.html` leiten gemäß der Rollenlogik weiter; ohne Anmeldung landet man immer auf `/login`.
 
 ### Datenbank einrichten
 

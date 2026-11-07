@@ -10,17 +10,23 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const app = express();
 app.use(express.json({ limit: '15mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
 
-// Login, rollenbasierte Bereiche (/staff, /customer) und deren APIs.
-// Die geschützten HTML-Seiten liegen bewusst außerhalb von /public und
-// werden ausschließlich nach serverseitiger Berechtigungsprüfung ausgeliefert.
-app.use(authRouter);
-
-// Root-Route liefert die Startseite explizit aus (robust gegenüber Static-Serving auf Render).
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+// Die frühere öffentliche Teile-Recherche-Seite ist nicht mehr erreichbar.
+// Die Dateien (public/index.html, public/script.js) bleiben im Projekt, werden
+// aber nicht mehr als Produktseite ausgeliefert.
+app.get(['/index.html', '/index.htm'], (req, res) => {
+  res.redirect('/');
 });
+
+// Statik ohne automatisches index.html: die Wurzel "/" wird von der
+// Rollenlogik (siehe authRouter) bedient, nicht mehr von einer Startseite.
+app.use(express.static(path.join(__dirname, 'public'), { index: false }));
+
+// Login, rollenbasierte Bereiche (/staff, /customer), deren APIs sowie die
+// Wurzel "/" (Weiterleitung je nach Anmeldung). Die geschützten HTML-Seiten
+// liegen bewusst außerhalb von /public und werden ausschließlich nach
+// serverseitiger Berechtigungsprüfung ausgeliefert.
+app.use(authRouter);
 
 /* ============================================================
    Konfiguration (ausschließlich serverseitig)
