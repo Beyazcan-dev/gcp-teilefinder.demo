@@ -91,6 +91,67 @@
         </svg>
         Teil suchen
       </button>
+
+      <!-- ===== Katalog-Testmodus (FIN-basierter Teilekatalog) =====
+           Jeder Aufruf erfolgt ausschließlich per ausdrücklichem Klick. -->
+      <section id="katalogTest" class="katalog-test" hidden>
+        <div class="katalog-head">
+          <h2 class="katalog-titel">Katalog-Testmodus (FIN)</h2>
+          <span class="katalog-badge">Testzugang</span>
+        </div>
+
+        <div class="katalog-kontext">
+          <div class="row"><span class="label">Teilewunsch</span><span class="value" id="katalogTeilewunsch">–</span></div>
+          <div class="row"><span class="label">Einbauposition</span><span class="value" id="katalogPosition">–</span></div>
+          <div class="row"><span class="label">FIN</span><span class="value mono" id="katalogFin">–</span></div>
+        </div>
+
+        <p id="katalogHinweis" class="hinweis-box"></p>
+        <p id="katalogZaehler" class="katalog-zaehler" hidden></p>
+
+        <div class="katalog-aktionen">
+          <button id="katalogVehicleBtn" class="btn btn-primary" type="button" disabled>Fahrzeug im Katalog suchen</button>
+          <button id="katalogAbbrechenBtn" class="btn btn-ghost" type="button" hidden>Abbrechen</button>
+        </div>
+
+        <div id="katalogStatus" class="katalog-status" hidden></div>
+
+        <!-- B) Katalogfahrzeug bestätigen -->
+        <div id="katalogSchrittFahrzeug" class="katalog-schritt" hidden>
+          <h3 class="katalog-schritt-titel">Katalogfahrzeug</h3>
+          <div id="katalogFahrzeugDaten" class="card-body"></div>
+          <button id="katalogFahrzeugBestaetigenBtn" class="btn btn-accent" type="button">Dieses Fahrzeug verwenden</button>
+        </div>
+
+        <!-- C) Teilegruppen -->
+        <div id="katalogSchrittGruppen" class="katalog-schritt" hidden>
+          <h3 class="katalog-schritt-titel">Teilegruppen</h3>
+          <div id="katalogGruppenListe" class="katalog-gruppen"></div>
+          <button id="katalogArtikelBtn" class="btn btn-accent" type="button" disabled>Artikel dieser Kategorie laden</button>
+        </div>
+
+        <!-- D) Artikel -->
+        <div id="katalogSchrittArtikel" class="katalog-schritt" hidden>
+          <h3 class="katalog-schritt-titel">Artikel</h3>
+          <p id="katalogArtikelHinweis" class="hinweis-box hinweis-box--warn" hidden></p>
+          <div id="katalogArtikelListe" class="katalog-artikel"></div>
+          <button id="katalogMehrArtikelBtn" class="btn btn-ghost" type="button" hidden>Weitere laden</button>
+        </div>
+
+        <!-- E) Artikeldetail -->
+        <div id="katalogSchrittArtikelDetail" class="katalog-schritt" hidden>
+          <h3 class="katalog-schritt-titel">Artikel-Details</h3>
+          <div id="katalogArtikelDetail" class="card-body"></div>
+          <div class="katalog-detail-btns">
+            <button id="katalogKriterienVehicleBtn" class="btn btn-ghost" type="button" disabled>Fahrzeugbezogene Kriterien laden</button>
+            <button id="katalogKriterienArtikelBtn" class="btn btn-ghost" type="button" disabled>Artikelspezifische Merkmale laden</button>
+            <button id="katalogOeBtn" class="btn btn-ghost" type="button" disabled>OE-Querverweise laden</button>
+          </div>
+          <div id="katalogKriterienVehicle" class="katalog-ergebnis" hidden></div>
+          <div id="katalogKriterienArtikel" class="katalog-ergebnis" hidden></div>
+          <div id="katalogOeRefs" class="katalog-ergebnis" hidden></div>
+        </div>
+      </section>
     </section>
 
     <!-- ===== B/D/E) Fortschritt ===== -->

@@ -40,6 +40,22 @@ LIMIT_PRUEFUNG_MS=60000
 LIMIT_RECHERCHE_PFAD_MS=120000
 LIMIT_ABSCHLUSS_MS=90000
 LIMIT_GESAMT_MS=150000
+
+# Katalog-Testmodus (optional, standardmäßig aus)
+AUTOPARTS_API_KEY=
+AUTOPARTS_BASE_URL=https://auto-parts-catalog.apiprofile.com
+AUTOPARTS_ENABLED=false
+AUTOPARTS_LANG_ID=1
+AUTOPARTS_COUNTRY_ID=63
+AUTOPARTS_MAX_CALLS_PER_SEARCH=8
+# serverseitiger Basic-Auth-Testzugang für die Katalogrouten
+AUTOPARTS_TEST_USER=
+AUTOPARTS_TEST_PASS=
+
+# Supabase (Login, Rollen, geschützte Bereiche). Alle drei Werte bleiben serverseitig.
+SUPABASE_URL=
+SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
 ```
 
 ## Start
@@ -55,6 +71,80 @@ Die App läuft unter **http://localhost:3000**.
 1. Stelle sicher, dass Handy und Rechner im selben WLAN sind.
 2. Ermittle die lokale IP-Adresse deines Rechners.
 3. Öffne im Handy-Browser: `http://<DEINE-IP>:3000`
+
+## Anmeldung, Rollen und Bereiche (Supabase)
+
+Zusätzlich zum öffentlichen Teilefinder gibt es drei neue Seiten:
+
+| Route | Zugriff | Zweck |
+| --- | --- | --- |
+| `/login` | öffentlich | Anmeldung mit E-Mail und Passwort |
+| `/staff` | nur `staff` | Mitarbeiter-Dashboard (Übersicht, Chats/Anfragen, Kunden, Fahrzeuge, Historie) |
+| `/customer` | nur `customer` | Kundenportal (Platzhalter: „Fahrzeugschein scannen“) |
+
+### Datenbank einrichten
+
+Einmalig im Supabase-Dashboard unter **SQL Editor** ausführen:
+
+```
+sql/schema.sql
+```
+
+Das Skript legt die Tabellen `requests`, `messages`, `request_events`, `vehicles` und
+`customer_notes` an, ergänzt Indizes, Trigger (u. a. Historie und Statusschutz) und aktiviert
+Row Level Security mit passenden Policies. Es ist mehrfach ausführbar. Vorausgesetzt wird die
+bereits vorhandene Tabelle `public.profiles` (siehe unten) mit den Rollen `staff` und `customer`.
+
+### Login- und Rollen-Flow
+
+1. Auf `/login` werden E-Mail und Passwort eingegeben.
+2. Der Express-Server meldet sich mit dem **Anon-Key** bei Supabase Auth an
+   (`signInWithPassword`). Das Passwort wird nie gespeichert.
+3. Aus `public.profiles` wird die Rolle geladen. Fehlt ein Profil, wird die Sitzung sofort
+   wieder verworfen und eine verständliche Meldung angezeigt (ohne technische Details).
+4. Die Sitzung liegt in **httpOnly-Cookies** (`gcp_sb_access`, `gcp_sb_refresh`); der Browser
+   kann die Token nicht auslesen. Das Frontend spricht **nie** direkt mit Supabase.
+5. Bei jedem Aufruf von `/staff` bzw. `/customer` prüft der Server die Sitzung **und** die Rolle:
+   - nicht angemeldet → Weiterleitung zu `/login`
+   - falsche Rolle → Weiterleitung in den eigenen Bereich
+   - alles korrekt → Ausliefern der geschützten HTML-Seite (liegt außerhalb von `public/`)
+
+Voraussetzung in Supabase: **Neue Registrierungen sind deaktiviert**; Konten werden ausschließlich
+im Supabase-Dashboard oder serverseitig angelegt. Für jeden Nutzer existiert ein Eintrag in
+`public.profiles` mit `role` = `staff` oder `customer`.
+
+### Testanleitung
+
+Voraussetzung: `SUPABASE_URL`, `SUPABASE_ANON_KEY` und `SUPABASE_SERVICE_ROLE_KEY` sind in `.env`
+gesetzt und `sql/schema.sql` wurde ausgeführt. Server starten mit `npm start`.
+
+1. **Als Mitarbeiter anmelden:** `http://localhost:3000/login` öffnen, die E-Mail/Passwort des
+   staff-Testnutzers eingeben → Weiterleitung nach `/staff`. Kopfzeile zeigt Name/E-Mail, Rolle
+   „Mitarbeiter“ und den Abmelden-Button.
+2. **Als Kunde anmelden:** im selben Browser zuvor abmelden, dann mit dem customer-Testnutzer
+   anmelden → Weiterleitung nach `/customer` mit dem Button „Fahrzeugschein scannen“.
+3. **Kunde erreicht `/staff` nicht:** als Kunde eingeloggt `/staff` direkt aufrufen
+   (`http://localhost:3000/staff`) → automatische Weiterleitung nach `/customer`.
+4. **Mitarbeiter erreicht `/customer` nicht:** als Mitarbeiter eingeloggt `/customer` direkt
+   aufrufen → automatische Weiterleitung nach `/staff`.
+5. **Nicht angemeldet:** in einem privaten Fenster `http://localhost:3000/staff` bzw.
+   `http://localhost:3000/customer` aufrufen → Weiterleitung zu `/login`.
+
+Zusätzlich prüfbar über die API (Statuscodes werden serverseitig gesetzt):
+`GET /api/auth/me` liefert ohne Login `401`, `GET /api/staff/metrics` als Kunde `403`.
+
+### Bewusst leer / späterer Ausbau
+
+Diese Bereiche sind absichtlich als Platzhalter angelegt und werden in späteren Schritten befüllt:
+
+- **Chats/Anfragen** – Liste zeigt „Noch keine Chats oder Anfragen vorhanden.“ (Chat-Flow folgt).
+- **Kundenportal** – „Fahrzeugschein scannen“ zeigt nur den Hinweis
+  „Fahrzeugschein-Scan folgt in einem späteren Schritt.“ (OCR-/Scan-Flow folgt).
+- **Fahrzeuge** – „Noch keine Fahrzeuge hinterlegt.“ (Fahrzeugschein-Verarbeitung folgt).
+- **Historie** – leer (Events entstehen automatisch, sobald Anfragen/Nachrichten/Fahrzeuge existieren).
+- **Statuswechsel** – Auswahlfeld ist als **deaktivierter** Platzhalter sichtbar; die Statuswerte
+  (`neu`, `in_bearbeitung`, `wartet_auf_kunde`, `abgeschlossen`, `abgebrochen`) sind in der Datenbank
+  bereits hinterlegt und der Wechsel ist serverseitig (Trigger) geschützt.
 
 ## Ablauf in der App
 
@@ -95,6 +185,28 @@ Die Rollen sind getrennte Aufrufe und können dasselbe Modell nutzen:
 - `POST /api/analyse` – Fahrzeugdaten aus Bild oder HSN/TSN
 - `POST /api/pruefen` – Teilewunsch prüfen
 - `POST /api/recherche` – Recherche als Server-Sent-Events-Stream (`start`, `fortschritt`, `ergebnis`, `fehler`)
+
+### Katalog-Testmodus (AutoPartsAPI)
+
+Optionaler, FIN-basierter Katalog-Testmodus. Er ist nur aktiv, wenn `AUTOPARTS_ENABLED=true`
+und ein Schlüssel gesetzt ist, und wird ausschließlich durch ausdrückliche Klicks auf
+beschriftete Buttons ausgelöst – nie durch Upload, OCR-Bestätigung, Seitenladen, Texteingabe
+oder Rendern. Alle Anbieteraufrufe laufen serverseitig; der Schlüssel verlässt den Server nie.
+
+- `GET /api/katalog/status` – Modus/Schlüssel/Zugang konfiguriert? (kein Anbieteraufruf)
+- `POST /api/katalog/vehicle` – genau ein VIN-Aufruf, erzeugt die Katalogsitzung
+- `POST /api/katalog/groups` – Teilegruppen des Katalogfahrzeugs
+- `POST /api/katalog/articles` – Artikel einer Blattkategorie (nur die angeforderte Seite)
+- `POST /api/katalog/criteria/vehicle` – fahrzeugbezogene Kriterien
+- `POST /api/katalog/criteria/article` – artikelspezifische Merkmale
+- `POST /api/katalog/oe-references` – OE-Querverweise eines gewählten Artikels
+
+Die Katalogrouten sind durch einen serverseitigen Testzugang (HTTP-Basic-Auth, `AUTOPARTS_TEST_USER` /
+`AUTOPARTS_TEST_PASS`) geschützt. Jede Sitzung hat ein Aufrufkontingent (`AUTOPARTS_MAX_CALLS_PER_SEARCH`,
+Standard 8); der lokale Zähler in der Oberfläche ist **nicht** das verbindliche Restkontingent des
+Anbieterkontos. Ohne eindeutig belegte IDs wird **keine** Folgeabfrage gestartet, sondern der Status
+`mapping_required` samt Schema-Diagnose zurückgegeben. Eine leere Kriterien-/Merkmalsantwort ist kein
+Passformnachweis. Unklare Referenztypen werden nicht als OE-Nummer gewertet.
 
 ## Hinweise
 

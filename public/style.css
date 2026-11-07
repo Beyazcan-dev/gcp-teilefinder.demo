@@ -1222,6 +1222,338 @@ body {
   color: var(--text-faint);
 }
 
+/* ===== Katalog-Testmodus ===== */
+.katalog-test {
+  margin-top: 6px;
+  padding-top: 18px;
+  border-top: 1px dashed var(--glass-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: fadeUp 0.4s var(--ease);
+}
+
+.katalog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.katalog-titel {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  background: linear-gradient(135deg, var(--violet-soft), var(--blue-soft));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.katalog-badge {
+  margin-left: auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--violet-soft);
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(139, 92, 246, 0.3);
+  white-space: nowrap;
+}
+
+.katalog-kontext {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+}
+
+.katalog-kontext .row .value.mono {
+  font-family: 'SF Mono', 'Consolas', monospace;
+  letter-spacing: 0.06em;
+}
+
+.katalog-zaehler {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-dim);
+  background: rgba(96, 165, 250, 0.07);
+  border: 1px solid rgba(96, 165, 250, 0.22);
+}
+
+.katalog-aktionen {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.katalog-status {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+  animation: fadeUp 0.35s var(--ease);
+}
+
+.katalog-status--error {
+  background: rgba(248, 113, 113, 0.08);
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+.katalog-status--warn {
+  background: rgba(251, 191, 36, 0.08);
+  border-color: rgba(251, 191, 36, 0.3);
+}
+
+.katalog-status--laden {
+  background: rgba(96, 165, 250, 0.08);
+  border-color: rgba(96, 165, 250, 0.25);
+  color: var(--text-dim);
+  font-size: 0.88rem;
+}
+
+.katalog-status-text {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.katalog-status-meta {
+  margin: 0;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+
+.katalog-status .hinweis-box {
+  margin: 0;
+}
+
+.katalog-diagnose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.katalog-diagnose-text {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--glass-border);
+  font-family: 'SF Mono', 'Consolas', monospace;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.katalog-schritt {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--glass-border);
+  animation: fadeUp 0.4s var(--ease);
+}
+
+.katalog-schritt-titel {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+/* Teilegruppen (hierarchisch, aufklappbar) */
+.katalog-gruppen {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.katalog-gruppe {
+  border-radius: 10px;
+}
+
+.katalog-gruppe > summary.katalog-gruppe-name {
+  cursor: pointer;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: rgba(139, 92, 246, 0.07);
+  border: 1px solid rgba(139, 92, 246, 0.2);
+  list-style: none;
+}
+
+.katalog-gruppe > summary.katalog-gruppe-name::-webkit-details-marker {
+  display: none;
+}
+
+.katalog-gruppe > summary.katalog-gruppe-name::before {
+  content: '+';
+  display: inline-block;
+  width: 14px;
+  color: var(--violet-soft);
+  font-weight: 700;
+}
+
+.katalog-gruppe[open] > summary.katalog-gruppe-name::before {
+  content: '\2013';
+}
+
+.katalog-gruppe-kinder {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0 0 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-left: 1px solid var(--glass-border);
+}
+
+.katalog-gruppe-blatt {
+  display: block;
+}
+
+.katalog-gruppe-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 0.88rem;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+  cursor: pointer;
+  transition: background 0.2s var(--ease), border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
+}
+
+.katalog-gruppe-btn:hover {
+  border-color: rgba(167, 139, 250, 0.5);
+}
+
+.katalog-gruppe-btn--aktiv {
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.25), rgba(59, 130, 246, 0.25));
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.18);
+  color: #fff;
+}
+
+/* Artikel */
+.katalog-artikel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.katalog-artikel-karte {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--glass-border);
+  transition: border-color 0.25s var(--ease), box-shadow 0.25s var(--ease);
+}
+
+.katalog-artikel-karte--aktiv {
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.18);
+}
+
+.katalog-artikel-waehlen {
+  width: auto;
+  min-height: 40px;
+  padding: 8px 16px;
+  align-self: flex-start;
+}
+
+.katalog-detail-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.katalog-ergebnis {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--glass-border);
+  animation: fadeUp 0.35s var(--ease);
+}
+
+.katalog-kriterium {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--glass-border);
+}
+
+.katalog-kriterium-name {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.katalog-kriterium-wert {
+  font-size: 0.95rem;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.katalog-ref-gruppe {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.katalog-ref-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--glass-border);
+}
+
 /* ===== Reduzierte Bewegung ===== */
 @media (prefers-reduced-motion: reduce) {
   .orb {

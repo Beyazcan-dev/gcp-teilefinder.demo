@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a14" />
+  <title>Anmeldung – GCP Teilefinder</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/auth.css" />
+</head>
+<body>
+  <div class="bg-atmosphere" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="grid-lines"></div>
+  </div>
+
+  <main class="app auth-app">
+    <header class="app-header">
+      <div class="logo">
+        <div class="logo-mark">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z" stroke="url(#lg)" stroke-width="1.5" stroke-linejoin="round"/>
+            <path d="M12 7v10M7 9.5l10 5M17 9.5l-10 5" stroke="url(#lg)" stroke-width="1.2" stroke-linecap="round" opacity="0.7"/>
+            <defs>
+              <linearGradient id="lg" x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#a78bfa"/>
+                <stop offset="1" stop-color="#60a5fa"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="logo-text">
+          <h1>GCP Teilefinder</h1>
+          <p>Fahrzeugschein-Scan &amp; Teile-Recherche</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="panel auth-card" aria-labelledby="loginTitel">
+      <h2 id="loginTitel" class="auth-titel">Anmeldung</h2>
+      <p class="auth-untertitel">Bitte mit dem Zugang anmelden, der dir vom Administrator bereitgestellt wurde.</p>
+
+      <form id="loginForm" class="auth-form" novalidate>
+        <div class="field">
+          <label for="email">E-Mail</label>
+          <input id="email" class="auth-input" name="email" type="email" required
+                 autocomplete="username" inputmode="email" placeholder="name@beispiel.de" />
+        </div>
+
+        <div class="field">
+          <label for="password">Passwort</label>
+          <input id="password" class="auth-input" name="password" type="password" required
+                 autocomplete="current-password" placeholder="••••••••" />
+        </div>
+
+        <p id="loginFehler" class="auth-fehler" role="alert" hidden></p>
+
+        <button id="loginBtn" class="btn btn-primary btn-large" type="submit">Anmelden</button>
+      </form>
+    </section>
+
+    <footer class="app-footer">Made by Beyaz Can Tilki</footer>
+  </main>
+
+  <script src="/auth.js"></script>
+</body>
+</html>

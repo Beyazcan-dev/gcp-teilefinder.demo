@@ -1,14 +1,21 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import OpenAI from 'openai';
+import { authRouter } from './lib/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Login, rollenbasierte Bereiche (/staff, /customer) und deren APIs.
+// Die geschützten HTML-Seiten liegen bewusst außerhalb von /public und
+// werden ausschließlich nach serverseitiger Berechtigungsprüfung ausgeliefert.
+app.use(authRouter);
 
 // Root-Route liefert die Startseite explizit aus (robust gegenüber Static-Serving auf Render).
 app.get('/', (req, res) => {
@@ -59,6 +66,39 @@ const openai = new OpenAI({
   // SDK-Retries (Standard 2) und die eigene Wiederholung mehrfach greifen.
   maxRetries: 0,
 });
+
+/* ============================================================
+   AutoPartsAPI – FIN-basierter Katalog-Testmodus (Konfiguration)
+   Alle externen Katalogaufrufe laufen ausschließlich serverseitig.
+   Der API-Schlüssel verlässt den Server niemals – nicht ins
+   Frontend, nicht in SSE-Nachrichten, nicht in Fehlermeldungen
+   und nicht ins Log.
+   ============================================================ */
+
+const AUTOPARTS = {
+  key: process.env.AUTOPARTS_API_KEY || '',
+  baseUrl: (process.env.AUTOPARTS_BASE_URL || 'https://auto-parts-catalog.apiprofile.com').replace(/\/+$/, ''),
+  enabled: process.env.AUTOPARTS_ENABLED !== 'false',
+  langId: String(process.env.AUTOPARTS_LANG_ID || '1'),
+  countryId: String(process.env.AUTOPARTS_COUNTRY_ID || '63'),
+  maxCallsPerSearch: Math.max(1, Number(process.env.AUTOPARTS_MAX_CALLS_PER_SEARCH) || 8),
+  // Für die im Auftrag genannten Pkw-Routen ist typeId=1 die Fahrzeugklasse.
+  // Die vom Anbieter im VIN-Check als "typeId" bezeichnete Typkennung ist
+  // NICHT diese Fahrzeugklasse und wird deshalb getrennt behandelt.
+  pkwTypeId: '1',
+  timeoutMs: 30000,        // Zeitlimit pro Anbieteraufruf
+  minAbstandMs: 1100,      // serverweiter Mindestabstand zwischen Request-Starts
+  sitzungTtlMs: 30 * 60 * 1000,
+  diagnoseMaxZeichen: 4096,
+};
+
+// Minimaler serverseitiger Testzugang (HTTP-Basic-Auth aus Umgebungsvariablen).
+// Ohne konfigurierten Zugang werden die Katalog-Routen nicht bedient, damit kein
+// öffentlich ungeschützter Endpunkt das Anbieterkontingent verbrauchen kann.
+const KATALOG_ZUGANG = {
+  user: process.env.AUTOPARTS_TEST_USER || '',
+  pass: process.env.AUTOPARTS_TEST_PASS || '',
+};
 
 /* ============================================================
    Basis-Hilfsfunktionen
@@ -478,6 +518,540 @@ async function websuche(query, signal) {
   if (SUCHANBIETER === 'brave') return { anbieter: 'brave', ...(await sucheBrave(query, signal)) };
   if (SUCHANBIETER === 'tavily') return { anbieter: 'tavily', ...(await sucheTavily(query, signal)) };
   return { anbieter: 'duckduckgo', ...(await sucheDuckDuckGo(query, signal)) };
+}
+
+/* ============================================================
+   AutoPartsAPI-Adapter (nur serverseitig)
+
+   Es werden ausschließlich die im Auftrag genannten festen Routen
+   verwendet: kein generischer Proxy, keine alternativen
+   Versionspfade, keine automatischen Wiederholungen, kein
+   automatischer Versionswechsel. Provider-Parsing ist hier
+   gekapselt; das Außenformat entspricht UNSEREM Adapterformat.
+   ============================================================ */
+
+// ---- Kleine Feldzugriffs-Helfer -------------------------------------------
+
+function text(v) {
+  return v == null ? '' : String(v).trim();
+}
+
+function idText(v) {
+  if (v == null) return '';
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  if (typeof v === 'string' && v.trim()) return v.trim();
+  return '';
+}
+
+// Liefert den ersten vorhandenen, nicht leeren Wert aus einer festen Namensliste.
+function erstesFeld(obj, namen) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  for (const n of namen) {
+    const v = obj[n];
+    if (v !== undefined && v !== null && v !== '') return v;
+  }
+  return undefined;
+}
+
+// Sucht eine Liste unter bekannten Container-Namen (max. zwei Ebenen tief).
+function findeListe(json, namen) {
+  if (Array.isArray(json)) return json;
+  if (!json || typeof json !== 'object') return null;
+  for (const n of namen) {
+    const v = json[n];
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') {
+      for (const n2 of namen) {
+        if (Array.isArray(v[n2])) return v[n2];
+      }
+    }
+  }
+  return null;
+}
+
+// Begrenzte, größenbeschränkte Strukturdiagnose für den geschützten Testmodus.
+// Wird nur im HTTP-Ergebnis zurückgegeben, nicht geloggt oder gespeichert.
+function katalogDiagnose(json) {
+  let auszug = '';
+  try {
+    const t = JSON.stringify(json);
+    auszug = t.length > AUTOPARTS.diagnoseMaxZeichen ? `${t.slice(0, AUTOPARTS.diagnoseMaxZeichen)}…` : t;
+  } catch {
+    auszug = '[nicht serialisierbar]';
+  }
+  return {
+    struktur: Array.isArray(json) ? 'array' : typeof json,
+    top_level_keys: json && typeof json === 'object' && !Array.isArray(json) ? Object.keys(json).slice(0, 60) : [],
+    anzahl_eintraege: Array.isArray(json) ? json.length : undefined,
+    auszug,
+  };
+}
+
+// ---- VIN-Prüfung ----------------------------------------------------------
+
+// Nur die vom Nutzer bestätigte FIN. Trimmen und großschreiben,
+// keine automatische Zeichenkorrektur, keine US-Prüfziffernprüfung.
+function normalisiereVin(roh) {
+  const vin = String(roh == null ? '' : roh).trim().toUpperCase();
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) return '';
+  return vin;
+}
+
+// ---- Antwortformat und Zugangsschutz --------------------------------------
+
+function katalogAntwort({ status, stage, requestId = '', callsUsed = 0, callsRemaining = 0, data = {}, warnings = [], error = null }) {
+  return { provider: 'autopartsapi', status, stage, requestId, callsUsed, callsRemaining, data, warnings, error };
+}
+
+function zeitSicherGleich(a, b) {
+  const ba = Buffer.from(String(a), 'utf8');
+  const bb = Buffer.from(String(b), 'utf8');
+  if (ba.length !== bb.length) return false;
+  try {
+    return crypto.timingSafeEqual(ba, bb);
+  } catch {
+    return false;
+  }
+}
+
+function katalogZugang(req, res, next) {
+  if (!KATALOG_ZUGANG.user || !KATALOG_ZUGANG.pass) {
+    return res.status(503).json(katalogAntwort({
+      status: 'not_configured',
+      stage: 'zugang',
+      error: 'Katalog-Testzugang ist nicht konfiguriert. Bitte AUTOPARTS_TEST_USER und AUTOPARTS_TEST_PASS setzen (siehe .env.example).',
+    }));
+  }
+  const kopf = String(req.headers['authorization'] || '');
+  const m = /^Basic\s+(.+)$/i.exec(kopf);
+  let erlaubt = false;
+  if (m) {
+    try {
+      const roh = Buffer.from(m[1], 'base64').toString('utf8');
+      const trenner = roh.indexOf(':');
+      if (trenner >= 0) {
+        erlaubt =
+          zeitSicherGleich(roh.slice(0, trenner), KATALOG_ZUGANG.user) &&
+          zeitSicherGleich(roh.slice(trenner + 1), KATALOG_ZUGANG.pass);
+      }
+    } catch {
+      erlaubt = false;
+    }
+  }
+  if (!erlaubt) {
+    res.setHeader('WWW-Authenticate', 'Basic realm="GCP Katalog-Testmodus", charset="UTF-8"');
+    return res.status(401).json(katalogAntwort({
+      status: 'not_configured',
+      stage: 'zugang',
+      error: 'Zugang geschützt. Bitte den internen Testzugang angeben.',
+    }));
+  }
+  next();
+}
+
+// ---- Sitzungen (Kontingent je Suchvorgang) --------------------------------
+
+const katalogSitzungen = new Map();
+
+function neueKatalogSitzung() {
+  const id = `k${Date.now().toString(36)}-${crypto.randomBytes(8).toString('hex')}`;
+  const s = {
+    id,
+    erstellt: Date.now(),
+    zuletzt: Date.now(),
+    verwendet: 0,
+    cache: new Map(),
+    laufend: new Map(),
+    fahrzeug: null,
+    artikel: new Map(),
+  };
+  katalogSitzungen.set(id, s);
+  aufraeumenKatalogSitzungen();
+  return s;
+}
+
+function holeKatalogSitzung(id) {
+  const s = katalogSitzungen.get(String(id || ''));
+  if (!s) return null;
+  if (Date.now() - s.zuletzt > AUTOPARTS.sitzungTtlMs) {
+    katalogSitzungen.delete(s.id);
+    return null;
+  }
+  s.zuletzt = Date.now();
+  return s;
+}
+
+function aufraeumenKatalogSitzungen() {
+  const jetzt = Date.now();
+  for (const [id, s] of katalogSitzungen) {
+    if (jetzt - s.zuletzt > AUTOPARTS.sitzungTtlMs) katalogSitzungen.delete(id);
+  }
+}
+
+function sitzungStatus(s) {
+  const verwendet = s ? s.verwendet : 0;
+  return { callsUsed: verwendet, callsRemaining: Math.max(0, AUTOPARTS.maxCallsPerSearch - verwendet) };
+}
+
+// ---- Serverweiter Mindestabstand zwischen Request-Starts ------------------
+
+let katalogStartKette = Promise.resolve();
+let katalogNaechsterStart = 0;
+
+function reserviereKatalogStart() {
+  const neu = katalogStartKette.then(async () => {
+    const warte = katalogNaechsterStart - Date.now();
+    if (warte > 0) await new Promise((r) => setTimeout(r, warte));
+    katalogNaechsterStart = Date.now() + AUTOPARTS.minAbstandMs;
+  });
+  katalogStartKette = neu.catch(() => {});
+  return neu;
+}
+
+// ---- Transport ------------------------------------------------------------
+
+function katalogHttpFehlertext(status) {
+  if (status === 401) return 'Anbieterzugang ungültig oder Schlüssel fehlt (401).';
+  if (status === 403) return 'Zugang oder Kontingentproblem beim Anbieter (403).';
+  if (status === 429) return 'Anbieter-Ratelimit erreicht (429).';
+  if (status === 404) return 'Anbieterroute unbekannt oder kein Treffer (404) – nicht als fachlich leere Suche gewertet.';
+  if (status >= 500) return `Anbieter-/Verarbeitungsfehler (${status}).`;
+  return `Unerwarteter Anbieterstatus (${status}).`;
+}
+
+function katalogStatusAusHttp(status) {
+  if (status === 429) return 'rate_limited';
+  if (status === 404) return 'no_results';
+  return 'provider_error';
+}
+
+// Führt genau einen Anbieteraufruf aus:
+// - Zähler wird VOR dem Senden erhöht (Fehlversuche zählen mit)
+// - keine automatischen Wiederholungen
+// - mindestens AUTOPARTS.minAbstandMs Abstand zwischen den Starts
+// - Zeitlimit AUTOPARTS.timeoutMs
+// - identische laufende Anfragen werden dedupliziert
+// - erfolgreich geladene Antworten werden sitzungsbezogen im RAM wiederverwendet
+async function katalogTransport({ sitzung, endpointId, pfad, signal, vorgangsId }) {
+  if (!sitzung) {
+    return { ok: false, status: 'not_configured', error: 'Keine gültige Katalogsitzung.' };
+  }
+  const schluessel = `${endpointId}|${pfad}`;
+
+  // Cache und Dedup kosten keinen Aufruf und werden daher VOR der
+  // Kontingentprüfung bedient: bereits geladene Antworten bleiben
+  // auch nach Erreichen des Limits abrufbar.
+  if (sitzung.cache.has(schluessel)) {
+    const eintrag = sitzung.cache.get(schluessel);
+    logInfo(vorgangsId, `Katalog ${endpointId} aus Cache | zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+    return { ok: true, status: 'ok', json: eintrag.json, ausCache: true };
+  }
+  if (sitzung.laufend.has(schluessel)) {
+    logInfo(vorgangsId, `Katalog ${endpointId} dedupliziert (identische Anfrage läuft bereits)`);
+    return sitzung.laufend.get(schluessel);
+  }
+
+  if (sitzung.verwendet >= AUTOPARTS.maxCallsPerSearch) {
+    return {
+      ok: false,
+      status: 'quota_exceeded',
+      error: `Aufruflimit für diesen Suchvorgang erreicht (${AUTOPARTS.maxCallsPerSearch}). Bitte neuen Suchvorgang starten.`,
+    };
+  }
+
+  const lauf = (async () => {
+    // Budget vor dem Senden verbrauchen.
+    sitzung.verwendet += 1;
+    if (signal?.aborted) {
+      return { ok: false, status: 'aborted', error: 'Vorgang abgebrochen.' };
+    }
+    await reserviereKatalogStart();
+    if (signal?.aborted) {
+      return { ok: false, status: 'aborted', error: 'Vorgang abgebrochen.' };
+    }
+    const limit = mitZeitlimit(signal, AUTOPARTS.timeoutMs);
+    const start = Date.now();
+    try {
+      const res = await fetch(`${AUTOPARTS.baseUrl}${pfad}`, {
+        method: 'GET',
+        signal: limit.signal,
+        redirect: 'error',
+        headers: {
+          Accept: 'application/json',
+          'x-apiprofile-key': AUTOPARTS.key,
+        },
+      });
+      const dauer = Date.now() - start;
+      if (!res.ok) {
+        // Keine Wiederholung – auch nicht bei 404/429/5xx.
+        logErr(vorgangsId, `Katalog ${endpointId} fehlgeschlagen | status=${res.status} dauer=${dauer}ms zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+        return { ok: false, status: katalogStatusAusHttp(res.status), httpStatus: res.status, error: katalogHttpFehlertext(res.status) };
+      }
+      const typ = String(res.headers.get('content-type') || '');
+      const rohtext = await res.text();
+      if (!/json/i.test(typ) && !/^\s*[[{]/.test(rohtext)) {
+        logErr(vorgangsId, `Katalog ${endpointId} fehlgeschlagen | status=200 aber kein JSON dauer=${dauer}ms`);
+        return { ok: false, status: 'provider_error', error: 'Anbieterantwort ist kein JSON.' };
+      }
+      let json;
+      try {
+        json = JSON.parse(rohtext);
+      } catch {
+        logErr(vorgangsId, `Katalog ${endpointId} fehlgeschlagen | status=200 ungültiges JSON dauer=${dauer}ms`);
+        return { ok: false, status: 'provider_error', error: 'Anbieterantwort ist kein gültiges JSON.' };
+      }
+      sitzung.cache.set(schluessel, { json, zeit: Date.now() });
+      logInfo(vorgangsId, `Katalog ${endpointId} ok | status=200 dauer=${dauer}ms zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+      return { ok: true, status: 'ok', json };
+    } catch (err) {
+      const meldung = String(err?.message || '');
+      const abgebrochen = /aborted|abgebrochen/i.test(meldung) || signal?.aborted;
+      const timeout = /timeout/i.test(meldung);
+      const status = abgebrochen ? 'aborted' : 'provider_error';
+      logErr(vorgangsId, `Katalog ${endpointId} fehlgeschlagen | status=${timeout ? 'timeout' : abgebrochen ? 'aborted' : 'netzwerkfehler'} dauer=${Date.now() - start}ms zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+      return {
+        ok: false,
+        status,
+        error: abgebrochen ? 'Vorgang abgebrochen.' : timeout ? 'Zeitüberschreitung beim Anbieteraufruf.' : 'Anbieter nicht erreichbar.',
+      };
+    } finally {
+      limit.fertig();
+      sitzung.laufend.delete(schluessel);
+    }
+  })();
+
+  sitzung.laufend.set(schluessel, lauf);
+  return lauf;
+}
+
+// ---- Parser: FIN → Katalogfahrzeug ---------------------------------------
+
+// Begrenzte Kandidatensammlung: Wurzelobjekt und bekannte Container
+// (max. eine Ebene darunter). Keine beliebige rekursive ID-Suche.
+function sammleKandidaten(json) {
+  const out = [];
+  const push = (o) => {
+    if (o && typeof o === 'object' && !Array.isArray(o) && !out.includes(o)) out.push(o);
+  };
+  if (Array.isArray(json)) {
+    json.forEach(push);
+  } else if (json && typeof json === 'object') {
+    push(json);
+    for (const n of ['data', 'daten', 'result', 'results', 'vehicle', 'fahrzeug', 'item', 'content', 'value']) {
+      const v = json[n];
+      if (Array.isArray(v)) v.forEach(push);
+      else push(v);
+    }
+  }
+  return out.slice(0, 12);
+}
+
+function extrahiereFahrzeug(json, fin) {
+  const kandidaten = sammleKandidaten(json);
+  const feld = (namen) => {
+    for (const k of kandidaten) {
+      const v = erstesFeld(k, namen);
+      if (v !== undefined) {
+        const quelle = namen.find((n) => k[n] !== undefined && k[n] !== null && k[n] !== '');
+        return { wert: v, quelle: quelle || '' };
+      }
+    }
+    return { wert: undefined, quelle: '' };
+  };
+
+  // vehicleId MUSS eindeutig semantisch belegt sein: nur Felder, die
+  // ausdrücklich vehicleId/vehicle_id heißen. Eine numerische "id" oder
+  // eine Modell-ID wird NICHT als vehicleId verwendet.
+  // Liefert der Anbieter mehrere unterschiedliche vehicleId-Werte, wird
+  // KEINE Variante stillschweigend gewählt (siehe pkwMehrdeutig).
+  const vid = feld(['vehicleId', 'vehicle_id', 'vehicleid']);
+  const vidKandidaten = [];
+  for (const k of kandidaten) {
+    const w = idText(erstesFeld(k, ['vehicleId', 'vehicle_id', 'vehicleid']));
+    if (w && !vidKandidaten.includes(w)) vidKandidaten.push(w);
+  }
+  const vehicleIdMehrdeutig = vidKandidaten.length > 1;
+  const typeIdRoh = feld(['typeId', 'type_id']);
+  const hersteller = feld(['manufacturer', 'hersteller', 'manufacturerName', 'make', 'brand', 'marke']);
+  const modell = feld(['model', 'modell', 'modelName', 'modelDescription', 'modellName']);
+  const modellId = feld(['modelId', 'model_id', 'modellId']);
+  const motorcode = feld(['engineCode', 'engine_code', 'motorcode', 'engineType', 'engine']);
+  const leistung = feld(['power', 'leistung', 'powerKw', 'kw', 'powerHp', 'ps', 'hp', 'powerPs']);
+  const hubraum = feld(['displacement', 'hubraum', 'capacity', 'ccm', 'engineCapacity']);
+  const kraftstoff = feld(['fuelType', 'kraftstoff', 'fuel']);
+  const bauzeit = feld(['constructionFrom', 'bauzeit', 'constructionTo', 'productionFrom', 'productionTo', 'yearFrom', 'yearTo']);
+
+  const vehicleId = idText(vid.wert);
+
+  return {
+    fin,
+    vehicleId,
+    vehicleIdQuelle: vehicleId ? vid.quelle : '',
+    vehicleIdMehrdeutig,
+    vehicleIdAnzahl: vidKandidaten.length,
+    typeIdRoh: idText(typeIdRoh.wert),
+    typeIdQuelle: typeIdRoh.wert !== undefined ? typeIdRoh.quelle : '',
+    pkwKlasse: AUTOPARTS.pkwTypeId,
+    hersteller: text(hersteller.wert),
+    modell: text(modell.wert),
+    modellId: idText(modellId.wert),
+    motor: {
+      motorcode: text(motorcode.wert),
+      leistung: text(leistung.wert),
+      hubraum: text(hubraum.wert),
+      kraftstoff: text(kraftstoff.wert),
+      bauzeit: text(bauzeit.wert),
+    },
+    feldherkunft: {
+      vehicleId: vid.quelle || null,
+      hersteller: hersteller.quelle || null,
+      modell: modell.quelle || null,
+      motorcode: motorcode.quelle || null,
+      leistung: leistung.quelle || null,
+      hubraum: hubraum.quelle || null,
+      kraftstoff: kraftstoff.quelle || null,
+    },
+  };
+}
+
+// ---- Parser: Teilegruppen -------------------------------------------------
+
+function normalisiereGruppenKnoten(node, tiefe = 0) {
+  if (!node || typeof node !== 'object' || tiefe > 6) return null;
+  const idQuelle = erstesFeld(node, ['categoryId', 'category_id', 'categoryID', 'groupId', 'group_id']);
+  const idFallback = erstesFeld(node, ['id']);
+  const id = idText(idQuelle !== undefined ? idQuelle : idFallback);
+  const name = text(erstesFeld(node, ['name', 'label', 'title', 'description', 'bezeichnung', 'categoryName', 'groupName']));
+  const kinderRoh = erstesFeld(node, ['children', 'subGroups', 'subgroups', 'childGroups', 'childs', 'nodes', 'groups', 'items']);
+  const kinder = Array.isArray(kinderRoh)
+    ? kinderRoh.map((k) => normalisiereGruppenKnoten(k, tiefe + 1)).filter(Boolean)
+    : [];
+  if (!id && !name && !kinder.length) return null;
+  return {
+    categoryId: id,
+    name,
+    idQuelle: idQuelle !== undefined ? 'categoryId' : idFallback !== undefined ? 'id(ungeprüft)' : '',
+    children: kinder,
+  };
+}
+
+function normalisiereGruppen(json) {
+  let liste = findeListe(json, ['groups', 'productGroups', 'productsGroups', 'categories', 'items', 'results', 'list', 'data', 'daten', 'content', 'nodes']);
+  if (!liste && json && typeof json === 'object' && !Array.isArray(json)) {
+    // Einzelner Wurzelknoten
+    const einzel = normalisiereGruppenKnoten(json);
+    liste = einzel ? [einzel] : null;
+  }
+  if (!Array.isArray(liste)) return null;
+  const gruppen = liste.map((k) => normalisiereGruppenKnoten(k)).filter(Boolean);
+  const warnings = [];
+  if (warningsUnsichereId(gruppen)) {
+    warnings.push('Mindestens eine Gruppen-ID stammt aus einem generischen Feld "id" – Zuordnung ungeprüft.');
+  }
+  return { gruppen, warnings };
+}
+
+function warningsUnsichereId(knoten) {
+  for (const k of knoten) {
+    if (k.idQuelle === 'id(ungeprüft)') return true;
+    if (k.children && warningsUnsichereId(k.children)) return true;
+  }
+  return false;
+}
+
+// ---- Parser: Artikel ------------------------------------------------------
+
+function normalisiereArtikelEintrag(a) {
+  if (!a || typeof a !== 'object') return null;
+  const f = (namen) => erstesFeld(a, namen);
+  const articleId = idText(f(['articleId', 'article_id', 'articleID']));
+  const nrFeld = f(['articleNumber', 'article_number', 'artikelnummer']);
+  const nrFallback = f(['number']);
+  const articleNumber = text(nrFeld !== undefined ? nrFeld : nrFallback);
+  const supplierId = idText(f(['supplierId', 'supplier_id', 'supplierID']));
+  const supplierName = text(f(['supplierName', 'supplier_name', 'supplier', 'brand', 'marke', 'manufacturer', 'hersteller']));
+  const productId = idText(f(['productId', 'product_id', 'productID']));
+  const productName = text(f(['productName', 'product_name', 'product', 'description', 'bezeichnung', 'name']));
+  const medienRoh = f(['media', 'images', 'bilder', 'pictures', 'mediaItems']);
+  let medien = [];
+  if (Array.isArray(medienRoh)) {
+    medien = medienRoh
+      .map((x) => (typeof x === 'string' ? x : text(erstesFeld(x, ['url', 'link', 'src', 'mediaUrl', 'fileName']))))
+      .filter(Boolean);
+  } else if (typeof medienRoh === 'string' && medienRoh) {
+    medien = [medienRoh];
+  }
+  if (!articleId && !articleNumber) return null;
+  const warn = [];
+  if (nrFeld === undefined && nrFallback !== undefined) {
+    warn.push('Artikelnummer aus generischem Feld "number" übernommen (ungeprüft).');
+  }
+  return { articleId, articleNumber, articleNumberQuelle: nrFeld !== undefined ? 'articleNumber' : nrFallback !== undefined ? 'number(ungeprüft)' : '', supplierId, supplierName, productId, productName, medien, warnings: warn };
+}
+
+function normalisiereArtikel(json) {
+  const liste = findeListe(json, ['articles', 'artikel', 'items', 'results', 'list', 'data', 'daten', 'content', 'products']);
+  if (!Array.isArray(liste)) return null;
+  const artikel = liste.map(normalisiereArtikelEintrag).filter(Boolean);
+  const warnings = [];
+  for (const a of artikel) for (const w of a.warnings) if (!warnings.includes(w)) warnings.push(w);
+  return { artikel, warnings };
+}
+
+// ---- Parser: Kriterien ----------------------------------------------------
+
+function normalisiereKriterien(json) {
+  const liste = findeListe(json, ['criteria', 'kriterien', 'specifications', 'specificationCriteria', 'items', 'results', 'list', 'data', 'daten', 'content']);
+  if (!Array.isArray(liste)) return null;
+  const namensfelder = ['criteriaName', 'name', 'criteria', 'kriterium', 'label', 'bezeichnung', 'title', 'criteriaDescription'];
+  const wertfelder = ['criteriaValue', 'value', 'wert', 'values', 'criteriaValues'];
+  const kriterien = liste
+    .map((k) => {
+      if (k == null) return null;
+      if (typeof k !== 'object') return { name: text(k), value: '', weitere_felder: {} };
+      const name = text(erstesFeld(k, namensfelder));
+      const wertRoh = erstesFeld(k, wertfelder);
+      const value = Array.isArray(wertRoh) ? wertRoh.map(text).filter(Boolean).join(', ') : text(wertRoh);
+      const weitere = {};
+      for (const [kk, vv] of Object.entries(k)) {
+        if (namensfelder.includes(kk) || wertfelder.includes(kk)) continue;
+        if (vv === null || typeof vv === 'object') continue;
+        weitere[kk] = String(vv);
+      }
+      if (!name && !value) return null;
+      return { name, value, weitere_felder: weitere };
+    })
+    .filter(Boolean);
+  return { kriterien };
+}
+
+// ---- Parser: OE-Querverweise ---------------------------------------------
+
+function normalisiereOeReferenzen(json) {
+  const liste = findeListe(json, ['crossReferences', 'cross_references', 'references', 'oeReferences', 'oemNumbers', 'results', 'items', 'list', 'data', 'daten', 'content']);
+  if (!Array.isArray(liste)) return null;
+  const oem_oes = [];
+  const iam_alternativen = [];
+  const unklassifiziert = [];
+  const warnings = [];
+  for (const r of liste) {
+    if (!r || typeof r !== 'object') continue;
+    const nummer = text(erstesFeld(r, ['referenceNumber', 'oeNumber', 'oemNumber', 'number', 'articleNumber', 'reference', 'nummer']));
+    if (!nummer) continue;
+    const typRoh = text(erstesFeld(r, ['referenceType', 'type', 'typ', 'numberType', 'classification']));
+    const marke = text(erstesFeld(r, ['brand', 'manufacturer', 'marke', 'hersteller', 'supplierName', 'supplier']));
+    const eintrag = { nummer, marke, typRoh };
+    if (/oem|oes|original/i.test(typRoh)) oem_oes.push(eintrag);
+    else if (/iam|aftermarket|alternative|zubeh|universal/i.test(typRoh)) iam_alternativen.push(eintrag);
+    else unklassifiziert.push(eintrag);
+  }
+  if (unklassifiziert.length) {
+    warnings.push('Es gab Referenzen ohne eindeutige Typangabe – sie werden NICHT als OE-Nummern gewertet (siehe unklassifiziert).');
+  }
+  if (oem_oes.length > 1) {
+    warnings.push('Mehrere OEM/OES-Referenzen gefunden – als Kandidaten behandelt, nicht als eindeutige Originalnummer.');
+  }
+  return { oem_oes, iam_alternativen, unklassifiziert, warnings };
 }
 
 /* ============================================================
@@ -1192,6 +1766,394 @@ app.post('/api/recherche', async (req, res) => {
     beendet = true;
     res.end();
   }
+});
+
+/* ============================================================
+   Routen: Katalog-Testmodus (schrittweise)
+
+   Jeder Schritt wird ausschließlich durch einen ausdrücklichen
+   Nutzerklick ausgelöst. Upload, OCR-Bestätigung, Seitenladen,
+   Texteingabe und Rendern lösen KEINE Katalogabfrage aus.
+   Die Routen sind durch einen serverseitigen Testzugang geschützt.
+   ============================================================ */
+
+// Statusabfrage ohne jeden Anbieteraufruf (liest nur die lokale Konfiguration).
+app.get('/api/katalog/status', (req, res) => {
+  res.json({
+    provider: 'autopartsapi',
+    enabled: AUTOPARTS.enabled,
+    konfiguriert: Boolean(AUTOPARTS.key),
+    zugangErforderlich: true,
+    zugangKonfiguriert: Boolean(KATALOG_ZUGANG.user && KATALOG_ZUGANG.pass),
+    maxCallsPerSearch: AUTOPARTS.maxCallsPerSearch,
+    langId: AUTOPARTS.langId,
+    countryId: AUTOPARTS.countryId,
+    hinweis: 'Der lokale Zähler ist NICHT das verbindliche Restkontingent des Anbieterkontos.',
+  });
+});
+
+// Reicht einen Client-Abbruch an den laufenden Anbieteraufruf weiter.
+// Nach einem Abbruch werden keine Folgeschritte mehr gestartet.
+function katalogAbbruch(res, vorgangsId) {
+  const ctrl = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      logErr(vorgangsId, 'Katalog: Verbindung durch den Client beendet – laufender Aufruf wird abgebrochen');
+      ctrl.abort(new Error('abgebrochen'));
+    }
+  });
+  return ctrl.signal;
+}
+
+// Gemeinsame Vorprüfung: Schalter und Schlüssel. Antwortet selbst bei Problemen.
+function katalogBereit(res, vorgangsId) {
+  if (!AUTOPARTS.enabled) {
+    logErr(vorgangsId, 'Katalog abgelehnt | AUTOPARTS_ENABLED=false');
+    res.status(503).json(katalogAntwort({ status: 'not_configured', stage: 'modus', error: 'Katalog-Testmodus ist deaktiviert (AUTOPARTS_ENABLED=false).' }));
+    return false;
+  }
+  if (!AUTOPARTS.key) {
+    logErr(vorgangsId, 'Katalog abgelehnt | kein API-Schlüssel konfiguriert');
+    res.status(503).json(katalogAntwort({ status: 'not_configured', stage: 'modus', error: 'Kein AutoPartsAPI-Schlüssel konfiguriert (AUTOPARTS_API_KEY).' }));
+    return false;
+  }
+  return true;
+}
+
+// A) FIN → Katalogfahrzeug (genau ein VIN-Aufruf, erzeugt die Sitzung)
+app.post('/api/katalog/vehicle', katalogZugang, async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  if (!katalogBereit(res, vorgangsId)) return;
+  const signal = katalogAbbruch(res, vorgangsId);
+
+  const fin = normalisiereVin(req.body?.fin);
+  if (!fin) {
+    // Ungültige FIN verbraucht bewusst keinen Aufruf.
+    logErr(vorgangsId, 'Katalog /vehicle abgelehnt | ungültige FIN – kein Aufruf verbraucht');
+    return res.status(400).json(katalogAntwort({
+      status: 'clarification_required',
+      stage: 'vehicle',
+      error: 'Die FIN ist ungültig. Erforderlich: genau 17 Zeichen aus A–H, J–N, P, R–Z und 0–9.',
+    }));
+  }
+
+  const sitzung = neueKatalogSitzung();
+  logInfo(vorgangsId, `Katalog /vehicle Start | sitzung=${sitzung.id} zaehler=0/${AUTOPARTS.maxCallsPerSearch}`);
+  const erg = await katalogTransport({
+    sitzung,
+    endpointId: 'vin-check',
+    pfad: `/api/vin/tecdoc-vin-check/${encodeURIComponent(fin)}`,
+    signal,
+    vorgangsId,
+  });
+  const basis = { stage: 'vehicle', ...sitzungStatus(sitzung) };
+
+  if (!erg.ok) {
+    logErr(vorgangsId, `Katalog /vehicle Ende | dauer=${Date.now() - start}ms status=${erg.status} zaehler=${basis.callsUsed}/${AUTOPARTS.maxCallsPerSearch}`);
+    return res.json(katalogAntwort({ ...basis, status: erg.status, error: erg.error }));
+  }
+
+  const fahrzeug = extrahiereFahrzeug(erg.json, fin);
+  if (fahrzeug.vehicleIdMehrdeutig) {
+    // Keine stillschweigende Auswahl unter mehreren Fahrzeugvarianten.
+    logErr(vorgangsId, `Katalog /vehicle mapping_required | ${fahrzeug.vehicleIdAnzahl} unterschiedliche vehicleId-Werte dauer=${Date.now() - start}ms`);
+    return res.json(katalogAntwort({
+      ...basis,
+      status: 'mapping_required',
+      error: 'Der Anbieter liefert mehrere unterschiedliche vehicleId-Werte. Es wurde KEINE Variante automatisch gewählt – bitte manuell prüfen. Es wurden KEINE Folgeabfragen ausgeführt.',
+      warnings: ['Mehrere Fahrzeugvarianten erkannt – keine automatische Auswahl.'],
+      data: { testId: sitzung.id, fin, diagnose: katalogDiagnose(erg.json) },
+    }));
+  }
+  if (!fahrzeug.vehicleId) {
+    logErr(vorgangsId, `Katalog /vehicle mapping_required | vehicleId nicht eindeutig belegt dauer=${Date.now() - start}ms`);
+    return res.json(katalogAntwort({
+      ...basis,
+      status: 'mapping_required',
+      error: 'Es konnte keine eindeutig belegte vehicleId abgeleitet werden. Es wurden KEINE Folgeabfragen ausgeführt.',
+      warnings: ['Die Feldzuordnung der Anbieterantwort ist ungeklärt – kein Feld „vehicleId“/„vehicle_id“ gefunden.'],
+      data: { testId: sitzung.id, fin, diagnose: katalogDiagnose(erg.json) },
+    }));
+  }
+
+  sitzung.fahrzeug = fahrzeug;
+  logInfo(vorgangsId, `Katalog /vehicle ok | dauer=${Date.now() - start}ms zaehler=${basis.callsUsed}/${AUTOPARTS.maxCallsPerSearch} hersteller=${fahrzeug.hersteller ? 'ja' : 'nein'} modell=${fahrzeug.modell ? 'ja' : 'nein'}`);
+  res.json(katalogAntwort({ ...basis, status: 'ok', data: { testId: sitzung.id, fin, fahrzeug } }));
+});
+
+// B) Katalogfahrzeug → Teilegruppen
+app.post('/api/katalog/groups', katalogZugang, async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  if (!katalogBereit(res, vorgangsId)) return;
+  const signal = katalogAbbruch(res, vorgangsId);
+
+  const sitzung = holeKatalogSitzung(req.body?.testId);
+  if (!sitzung) {
+    logErr(vorgangsId, 'Katalog /groups abgelehnt | unbekannte oder abgelaufene Sitzung');
+    return res.status(409).json(katalogAntwort({ status: 'clarification_required', stage: 'groups', error: 'Keine gültige Katalogsitzung. Bitte zuerst „Fahrzeug im Katalog suchen“ starten.' }));
+  }
+  if (!sitzung.fahrzeug?.vehicleId) {
+    logErr(vorgangsId, 'Katalog /groups abgelehnt | kein bestätigtes Katalogfahrzeug');
+    return res.status(409).json(katalogAntwort({ ...sitzungStatus(sitzung), status: 'clarification_required', stage: 'groups', error: 'In dieser Sitzung ist kein bestätigtes Katalogfahrzeug vorhanden.' }));
+  }
+
+  const vehicleId = sitzung.fahrzeug.vehicleId;
+  const pfad = `/api/category/type-id/${AUTOPARTS.pkwTypeId}/products-groups-variant-2/${encodeURIComponent(vehicleId)}/lang-id/${encodeURIComponent(AUTOPARTS.langId)}`;
+  logInfo(vorgangsId, `Katalog /groups Start | sitzung=${sitzung.id} zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+  const erg = await katalogTransport({ sitzung, endpointId: 'groups', pfad, signal, vorgangsId });
+  const basis = { stage: 'groups', ...sitzungStatus(sitzung) };
+
+  if (!erg.ok) {
+    logErr(vorgangsId, `Katalog /groups Ende | dauer=${Date.now() - start}ms status=${erg.status} zaehler=${basis.callsUsed}/${AUTOPARTS.maxCallsPerSearch}`);
+    return res.json(katalogAntwort({ ...basis, status: erg.status, error: erg.error }));
+  }
+  const norm = normalisiereGruppen(erg.json);
+  if (!norm || !norm.gruppen.length) {
+    logErr(vorgangsId, `Katalog /groups schema_unrecognized | dauer=${Date.now() - start}ms`);
+    return res.json(katalogAntwort({
+      ...basis,
+      status: 'schema_unrecognized',
+      error: 'Die Teilegruppen-Antwort konnte nicht zugeordnet werden. Es wurden KEINE Folgeabfragen ausgeführt.',
+      warnings: ['Unbekannte Antwortstruktur – Schema-Diagnose siehe data.diagnose.'],
+      data: { testId: sitzung.id, diagnose: katalogDiagnose(erg.json) },
+    }));
+  }
+  logInfo(vorgangsId, `Katalog /groups ok | dauer=${Date.now() - start}ms gruppen=${norm.gruppen.length} zaehler=${basis.callsUsed}/${AUTOPARTS.maxCallsPerSearch}`);
+  res.json(katalogAntwort({ ...basis, status: 'ok', warnings: norm.warnings, data: { testId: sitzung.id, gruppen: norm.gruppen } }));
+});
+
+// C) Fahrzeug + Blattkategorie → Artikel (nur angeforderte Seite)
+app.post('/api/katalog/articles', katalogZugang, async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  if (!katalogBereit(res, vorgangsId)) return;
+  const signal = katalogAbbruch(res, vorgangsId);
+
+  const sitzung = holeKatalogSitzung(req.body?.testId);
+  if (!sitzung || !sitzung.fahrzeug?.vehicleId) {
+    logErr(vorgangsId, 'Katalog /articles abgelehnt | keine gültige Sitzung/kein Fahrzeug');
+    return res.status(409).json(katalogAntwort({ status: 'clarification_required', stage: 'articles', error: 'Keine gültige Katalogsitzung mit bestätigtem Fahrzeug. Bitte zuerst „Fahrzeug im Katalog suchen“ starten.' }));
+  }
+  const categoryId = idText(req.body?.categoryId);
+  if (!categoryId) {
+    logErr(vorgangsId, 'Katalog /articles abgelehnt | keine Kategorie');
+    return res.status(400).json(katalogAntwort({ ...sitzungStatus(sitzung), status: 'clarification_required', stage: 'articles', error: 'Bitte zuerst eine Blattkategorie wählen.' }));
+  }
+  const page = Math.max(1, Math.floor(Number(req.body?.page) || 1));
+
+  const vehicleId = sitzung.fahrzeug.vehicleId;
+  const pfad = `/api/articles/list/type-id/${AUTOPARTS.pkwTypeId}/vehicle-id/${encodeURIComponent(vehicleId)}/category-id/${encodeURIComponent(categoryId)}/lang-id/${encodeURIComponent(AUTOPARTS.langId)}?page=${page}&perPage=100`;
+  logInfo(vorgangsId, `Katalog /articles Start | sitzung=${sitzung.id} seite=${page} zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+  const erg = await katalogTransport({ sitzung, endpointId: `articles-p${page}`, pfad, signal, vorgangsId });
+  const basis = { stage: 'articles', ...sitzungStatus(sitzung) };
+
+  if (!erg.ok) {
+    logErr(vorgangsId, `Katalog /articles Ende | dauer=${Date.now() - start}ms status=${erg.status} zaehler=${basis.callsUsed}/${AUTOPARTS.maxCallsPerSearch}`);
+    return res.json(katalogAntwort({ ...basis, status: erg.status, error: erg.error }));
+  }
+  const norm = normalisiereArtikel(erg.json);
+  if (!norm || !norm.artikel.length) {
+    logErr(vorgangsId, `Katalog /articles schema_unrecognized | dauer=${Date.now() - start}ms`);
+    return res.json(katalogAntwort({
+      ...basis,
+      status: 'schema_unrecognized',
+      error: 'Die Artikel-Antwort konnte nicht zugeordnet werden. Es wurden KEINE Folgeabfragen ausgeführt.',
+      warnings: ['Unbekannte Antwortstruktur – Schema-Diagnose siehe data.diagnose.'],
+      data: { testId: sitzung.id, diagnose: katalogDiagnose(erg.json) },
+    }));
+  }
+
+  // Artikel für die Folgeschritte im Sitzungsspeicher halten
+  // (productId/supplierId stammen dadurch ausschließlich aus geladenen Daten).
+  for (const a of norm.artikel) {
+    if (a.articleId) sitzung.artikel.set(a.articleId, a);
+  }
+
+  const warnings = [...norm.warnings];
+  warnings.push('Es wurde nur die angeforderte Seite geladen – die Liste kann unvollständig sein. Keine Vollständigkeits- oder Eindeutigkeitsaussage aus dieser Seite.');
+  const unvollstaendig = norm.artikel.length >= 100;
+  logInfo(vorgangsId, `Katalog /articles ok | dauer=${Date.now() - start}ms artikel=${norm.artikel.length} seite=${page} zaehler=${basis.callsUsed}/${AUTOPARTS.maxCallsPerSearch}`);
+  res.json(katalogAntwort({
+    ...basis,
+    status: 'ok',
+    warnings,
+    data: {
+      testId: sitzung.id,
+      categoryId,
+      seite: { page, perPage: 100, anzahl: norm.artikel.length, unvollstaendig },
+      artikel: norm.artikel,
+    },
+  }));
+});
+
+// D) Fahrzeugbezogene Kriterien. productId/supplierId ausschließlich aus dem
+//    in dieser Sitzung geladenen, gewählten Artikel – nicht vom Client.
+app.post('/api/katalog/criteria/vehicle', katalogZugang, async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  if (!katalogBereit(res, vorgangsId)) return;
+  const signal = katalogAbbruch(res, vorgangsId);
+
+  const sitzung = holeKatalogSitzung(req.body?.testId);
+  if (!sitzung || !sitzung.fahrzeug?.vehicleId) {
+    return res.status(409).json(katalogAntwort({ status: 'clarification_required', stage: 'criteria_vehicle', error: 'Keine gültige Katalogsitzung mit bestätigtem Fahrzeug.' }));
+  }
+  const artikelId = idText(req.body?.articleId);
+  const artikel = artikelId ? sitzung.artikel.get(artikelId) : null;
+  if (!artikel) {
+    logErr(vorgangsId, 'Katalog /criteria/vehicle abgelehnt | Artikel nicht in dieser Sitzung geladen');
+    return res.status(409).json(katalogAntwort({ ...sitzungStatus(sitzung), status: 'clarification_required', stage: 'criteria_vehicle', error: 'Der Artikel wurde in dieser Sitzung nicht geladen. Bitte zuerst die Artikel laden und einen Artikel wählen.' }));
+  }
+  if (!artikel.productId || !artikel.supplierId) {
+    logErr(vorgangsId, 'Katalog /criteria/vehicle mapping_required | productId/supplierId fehlt');
+    return res.json(katalogAntwort({
+      ...sitzungStatus(sitzung),
+      status: 'mapping_required',
+      stage: 'criteria_vehicle',
+      error: 'Für diesen Artikel sind productId und/oder supplierId nicht belegt. Es wurden KEINE Folgeabfragen ausgeführt.',
+      warnings: ['productId/supplierId konnten nicht aus der Artikelantwort abgeleitet werden.'],
+    }));
+  }
+
+  const vehicleId = sitzung.fahrzeug.vehicleId;
+  const pfad = `/api/articles/selection-of-the-criteria-for-articles-and-vehicle/type-id/${AUTOPARTS.pkwTypeId}/product-id/${encodeURIComponent(artikel.productId)}/vehicle-id/${encodeURIComponent(vehicleId)}/supplier-id/${encodeURIComponent(artikel.supplierId)}/lang-id/${encodeURIComponent(AUTOPARTS.langId)}/country-filter-id/${encodeURIComponent(AUTOPARTS.countryId)}?page=1&perPage=100`;
+  logInfo(vorgangsId, `Katalog /criteria/vehicle Start | sitzung=${sitzung.id} zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+  const erg = await katalogTransport({ sitzung, endpointId: 'criteria-vehicle', pfad, signal, vorgangsId });
+  const basis = { stage: 'criteria_vehicle', ...sitzungStatus(sitzung) };
+
+  if (!erg.ok) {
+    logErr(vorgangsId, `Katalog /criteria/vehicle Ende | dauer=${Date.now() - start}ms status=${erg.status}`);
+    return res.json(katalogAntwort({ ...basis, status: erg.status, error: erg.error }));
+  }
+  const norm = normalisiereKriterien(erg.json);
+  if (!norm) {
+    logErr(vorgangsId, `Katalog /criteria/vehicle schema_unrecognized | dauer=${Date.now() - start}ms`);
+    return res.json(katalogAntwort({
+      ...basis,
+      status: 'schema_unrecognized',
+      error: 'Die Kriterien-Antwort konnte nicht zugeordnet werden. Es wurden KEINE Folgeabfragen ausgeführt.',
+      warnings: ['Unbekannte Antwortstruktur – Schema-Diagnose siehe data.diagnose.'],
+      data: { testId: sitzung.id, diagnose: katalogDiagnose(erg.json) },
+    }));
+  }
+  const warnings = [];
+  if (!norm.kriterien.length) {
+    warnings.push('Leere Kriterienantwort – das ist KEIN positiver Passformnachweis.');
+  }
+  warnings.push('Eine Antwort kann mehrere Artikel betreffen. Nur eindeutig zuordenbare Kriterien wurden übernommen.');
+  logInfo(vorgangsId, `Katalog /criteria/vehicle ok | dauer=${Date.now() - start}ms kriterien=${norm.kriterien.length}`);
+  res.json(katalogAntwort({
+    ...basis,
+    status: 'ok',
+    warnings,
+    data: { testId: sitzung.id, articleId: artikelId, kriterien: norm.kriterien, kein_passformnachweis: !norm.kriterien.length },
+  }));
+});
+
+// E) Artikelspezifische Merkmale
+app.post('/api/katalog/criteria/article', katalogZugang, async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  if (!katalogBereit(res, vorgangsId)) return;
+  const signal = katalogAbbruch(res, vorgangsId);
+
+  const sitzung = holeKatalogSitzung(req.body?.testId);
+  const artikelId = idText(req.body?.articleId);
+  if (!sitzung) {
+    return res.status(409).json(katalogAntwort({ status: 'clarification_required', stage: 'criteria_article', error: 'Keine gültige Katalogsitzung.' }));
+  }
+  if (!artikelId || !sitzung.artikel.has(artikelId)) {
+    logErr(vorgangsId, 'Katalog /criteria/article abgelehnt | Artikel nicht in dieser Sitzung geladen');
+    return res.status(409).json(katalogAntwort({ ...sitzungStatus(sitzung), status: 'clarification_required', stage: 'criteria_article', error: 'Der Artikel wurde in dieser Sitzung nicht geladen. Bitte zuerst die Artikel laden und einen Artikel wählen.' }));
+  }
+
+  const pfad = `/api/articles/selection-of-all-specifications-criterias-for-the-article/article-id/${encodeURIComponent(artikelId)}/lang-id/${encodeURIComponent(AUTOPARTS.langId)}/country-filter-id/${encodeURIComponent(AUTOPARTS.countryId)}?page=1&perPage=100`;
+  logInfo(vorgangsId, `Katalog /criteria/article Start | sitzung=${sitzung.id} zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+  const erg = await katalogTransport({ sitzung, endpointId: 'criteria-article', pfad, signal, vorgangsId });
+  const basis = { stage: 'criteria_article', ...sitzungStatus(sitzung) };
+
+  if (!erg.ok) {
+    logErr(vorgangsId, `Katalog /criteria/article Ende | dauer=${Date.now() - start}ms status=${erg.status}`);
+    return res.json(katalogAntwort({ ...basis, status: erg.status, error: erg.error }));
+  }
+  const norm = normalisiereKriterien(erg.json);
+  if (!norm) {
+    logErr(vorgangsId, `Katalog /criteria/article schema_unrecognized | dauer=${Date.now() - start}ms`);
+    return res.json(katalogAntwort({
+      ...basis,
+      status: 'schema_unrecognized',
+      error: 'Die Merkmals-Antwort konnte nicht zugeordnet werden. Es wurden KEINE Folgeabfragen ausgeführt.',
+      warnings: ['Unbekannte Antwortstruktur – Schema-Diagnose siehe data.diagnose.'],
+      data: { testId: sitzung.id, diagnose: katalogDiagnose(erg.json) },
+    }));
+  }
+  const warnings = [];
+  if (!norm.kriterien.length) warnings.push('Leere Merkmalsantwort – das ist KEIN positiver Passformnachweis.');
+  warnings.push('Einschränkungen (Bauzeit, FIN-Bereich, Motor, Getriebe, Hersteller) bleiben unverändert erhalten.');
+  logInfo(vorgangsId, `Katalog /criteria/article ok | dauer=${Date.now() - start}ms kriterien=${norm.kriterien.length}`);
+  res.json(katalogAntwort({
+    ...basis,
+    status: 'ok',
+    warnings,
+    data: { testId: sitzung.id, articleId: artikelId, kriterien: norm.kriterien, kein_passformnachweis: !norm.kriterien.length },
+  }));
+});
+
+// F) OE-Querverweise eines gewählten Artikels
+app.post('/api/katalog/oe-references', katalogZugang, async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  if (!katalogBereit(res, vorgangsId)) return;
+  const signal = katalogAbbruch(res, vorgangsId);
+
+  const sitzung = holeKatalogSitzung(req.body?.testId);
+  const artikelId = idText(req.body?.articleId);
+  if (!sitzung) {
+    return res.status(409).json(katalogAntwort({ status: 'clarification_required', stage: 'oe_references', error: 'Keine gültige Katalogsitzung.' }));
+  }
+  const artikel = artikelId ? sitzung.artikel.get(artikelId) : null;
+  if (!artikel) {
+    logErr(vorgangsId, 'Katalog /oe-references abgelehnt | Artikel nicht in dieser Sitzung geladen');
+    return res.status(409).json(katalogAntwort({ ...sitzungStatus(sitzung), status: 'clarification_required', stage: 'oe_references', error: 'Der Artikel wurde in dieser Sitzung nicht geladen. Bitte zuerst die Artikel laden und einen Artikel wählen.' }));
+  }
+
+  // supplierId nur mitsenden, wenn vorhanden.
+  const supplierTeil = artikel.supplierId ? `&supplierId=${encodeURIComponent(artikel.supplierId)}` : '';
+  const pfad = `/api/artlookup/search-for-cross-references-through-oem-numbers-by-article-id?articleId=${encodeURIComponent(artikelId)}${supplierTeil}&page=1&perPage=100`;
+  logInfo(vorgangsId, `Katalog /oe-references Start | sitzung=${sitzung.id} zaehler=${sitzung.verwendet}/${AUTOPARTS.maxCallsPerSearch}`);
+  const erg = await katalogTransport({ sitzung, endpointId: 'oe-references', pfad, signal, vorgangsId });
+  const basis = { stage: 'oe_references', ...sitzungStatus(sitzung) };
+
+  if (!erg.ok) {
+    logErr(vorgangsId, `Katalog /oe-references Ende | dauer=${Date.now() - start}ms status=${erg.status}`);
+    return res.json(katalogAntwort({ ...basis, status: erg.status, error: erg.error }));
+  }
+  const norm = normalisiereOeReferenzen(erg.json);
+  if (!norm) {
+    logErr(vorgangsId, `Katalog /oe-references schema_unrecognized | dauer=${Date.now() - start}ms`);
+    return res.json(katalogAntwort({
+      ...basis,
+      status: 'schema_unrecognized',
+      error: 'Die Querverweis-Antwort konnte nicht zugeordnet werden. Es wurden KEINE Folgeabfragen ausgeführt.',
+      warnings: ['Unbekannte Antwortstruktur – Schema-Diagnose siehe data.diagnose.'],
+      data: { testId: sitzung.id, diagnose: katalogDiagnose(erg.json) },
+    }));
+  }
+  logInfo(vorgangsId, `Katalog /oe-references ok | dauer=${Date.now() - start}ms oem_oes=${norm.oem_oes.length} iam=${norm.iam_alternativen.length} unklassifiziert=${norm.unklassifiziert.length}`);
+  res.json(katalogAntwort({
+    ...basis,
+    status: 'ok',
+    warnings: norm.warnings,
+    data: {
+      testId: sitzung.id,
+      articleId: artikelId,
+      oem_oes: norm.oem_oes,
+      iam_alternativen: norm.iam_alternativen,
+      unklassifiziert: norm.unklassifiziert,
+    },
+  }));
 });
 
 /* ============================================================

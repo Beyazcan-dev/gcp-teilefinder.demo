@@ -1,0 +1,469 @@
+/* ============================================================
+   GCP Teilefinder – Anmeldung, Mitarbeiter- und Kundenbereich
+   Ergänzt style.css. Es werden ausschließlich neue Klassen
+   (Präfix auth-, kpi-, kunden-, portal-, tab-, detail-, staff-)
+   definiert; bestehende Klassen und Variablen aus style.css
+   dienen als Grundlage und werden wiederverwendet.
+   ============================================================ */
+
+/* ===== Anmeldung (auth-) ===== */
+
+/* Etwas schmalere Karte als die Standard-App-Breite. */
+.auth-app {
+  max-width: 460px;
+}
+
+.auth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.auth-titel {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.auth-untertitel {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* E-Mail-Feld darf nicht in Großbuchstaben erzwungen werden. */
+.field input.auth-input {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+/* Fehlermeldungen (role="alert") – auch im Mitarbeiterbereich genutzt. */
+.auth-fehler {
+  margin: 0;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: rgba(248, 113, 113, 0.10);
+  border: 1px solid rgba(248, 113, 113, 0.30);
+  color: #ffd9d9;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  animation: fadeUp 0.3s var(--ease);
+}
+
+/* ===== Kopfzeilen mit fester Glasoptik (staff-) ===== */
+
+.app--weit {
+  max-width: 980px;
+}
+
+.staff-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--glass-border);
+  background: rgba(13, 11, 31, 0.80);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--shadow);
+}
+
+.staff-ident {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.staff-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+  max-width: 60vw;
+}
+
+.staff-ident .btn {
+  width: auto;
+  min-height: 42px;
+  padding: 8px 18px;
+}
+
+/* ===== Reiter-/Bereichsnavigation (tab-) ===== */
+
+.tab-nav {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 20px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.tab-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-btn {
+  flex: 0 0 auto;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border-strong);
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.25s var(--ease), border-color 0.25s var(--ease),
+              background 0.25s var(--ease), box-shadow 0.25s var(--ease);
+}
+
+.tab-btn:hover {
+  color: var(--text);
+  border-color: rgba(167, 139, 250, 0.5);
+}
+
+.tab-btn--aktiv {
+  color: #fff;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.35), rgba(59, 130, 246, 0.35));
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.18);
+}
+
+.tab-section {
+  animation: fadeUp 0.35s var(--ease);
+}
+
+.tab-section h2 {
+  margin: 0 0 16px;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* ===== Kennzahlen-Karten (kpi-) ===== */
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+@media (min-width: 720px) {
+  .kpi-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+.kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 18px;
+  border-radius: var(--radius);
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  transition: border-color 0.3s var(--ease);
+}
+
+.kpi-card:hover {
+  border-color: var(--glass-border-strong);
+}
+
+.kpi-value {
+  font-family: 'SF Mono', 'Consolas', monospace;
+  font-size: 1.9rem;
+  font-weight: 800;
+  color: var(--text);
+  line-height: 1.1;
+}
+
+.kpi-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+
+/* ===== Leerhinweise und Kartenlisten ===== */
+
+.leer-hinweis {
+  margin: 12px 0 0;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px dashed var(--glass-border-strong);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-faint);
+  font-size: 0.88rem;
+  text-align: center;
+}
+
+.karten-liste {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+/* ===== Kundenliste (kunden-) ===== */
+
+.kunden-liste {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.kunden-eintrag {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.25s var(--ease), background 0.25s var(--ease);
+}
+
+.kunden-eintrag:hover {
+  border-color: rgba(167, 139, 250, 0.5);
+  background: rgba(139, 92, 246, 0.08);
+}
+
+.kunden-name {
+  font-size: 0.98rem;
+  font-weight: 700;
+  word-break: break-word;
+}
+
+.kunden-mail {
+  font-size: 0.84rem;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+.kunden-meta {
+  font-size: 0.78rem;
+  color: var(--text-faint);
+}
+
+/* ===== Kundendetail (detail-) ===== */
+
+.detail-bereich {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--glass-border);
+  animation: fadeUp 0.35s var(--ease);
+}
+
+.detail-bereich .btn-ghost {
+  width: auto;
+  min-height: 42px;
+  padding: 8px 18px;
+}
+
+.detail-kopf {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+}
+
+.detail-titel {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  word-break: break-word;
+}
+
+.detail-untertitel {
+  margin: 16px 0 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+
+.detail-notiz {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--glass-border);
+}
+
+.detail-notiz-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.detail-notiz textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 80px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.95rem;
+  transition: border-color 0.25s var(--ease), box-shadow 0.25s var(--ease);
+}
+
+.detail-notiz textarea:focus {
+  outline: none;
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.12);
+}
+
+.detail-notiz textarea::placeholder {
+  color: var(--text-faint);
+}
+
+/* Platzhalter für die spätere Statusänderung */
+.status-select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.92rem;
+}
+
+.status-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ===== Kundenportal (portal-) ===== */
+
+.portal-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.portal-titel {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.portal-name {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  word-break: break-word;
+}
+
+.portal-mail {
+  margin: 2px 0 0;
+  font-size: 0.88rem;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+.portal-scan {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 24px 20px;
+  border-radius: var(--radius-lg);
+  text-align: center;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.12), rgba(59, 130, 246, 0.12));
+  border: 1px solid rgba(167, 139, 250, 0.25);
+}
+
+.portal-zaehler {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.portal-zaehler-item {
+  flex: 1 1 120px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+}
+
+.portal-zaehler-value {
+  font-family: 'SF Mono', 'Consolas', monospace;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.portal-zaehler-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+
+.portal-leer {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-faint);
+}
+
+/* ===== Reduzierte Bewegung ===== */
+@media (prefers-reduced-motion: reduce) {
+  .auth-fehler,
+  .tab-section,
+  .detail-bereich {
+    animation: none !important;
+  }
+  .tab-btn,
+  .kunden-eintrag,
+  .kpi-card {
+    transition: none !important;
+  }
+}

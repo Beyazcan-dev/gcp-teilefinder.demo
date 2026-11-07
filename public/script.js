@@ -122,6 +122,7 @@
     finFinal = '';
     finUnsicher = false;
     sperreTeilewunsch(false);
+    aktualisiereKatalogKontext();
   }
 
   function sperreTeilewunsch(sperren) {
@@ -194,6 +195,7 @@
         finFinal = gelesen.fin_lesbar === true && gelesen.fin ? String(gelesen.fin) : '';
         finUnsicher = gelesen.fin_unsicher === true;
         sperreTeilewunsch(false);
+        aktualisiereKatalogKontext();
         zeigeEingabeHinweis(
           finFinal
             ? 'Fahrzeugdaten bestätigt. Bitte jetzt den Teilewunsch eingeben.'
@@ -284,6 +286,7 @@
       fahrzeugdaten = null;
       finFinal = '';
       finUnsicher = false;
+      aktualisiereKatalogKontext();
     }
     freigabeTeilewunsch = null;
     teilewunschAktuell = wunsch;
@@ -332,6 +335,7 @@
           return;
         }
         fahrzeugdaten = json.fahrzeugdaten;
+        aktualisiereKatalogKontext();
 
         /* ---------- Schritt C: Hinweis ohne FIN ---------- */
         zeigeHinweis('Ohne FIN ist die Zuordnung des Teils eingeschränkt. HSN und TSN werden nicht erfunden oder ergänzt.');
@@ -630,6 +634,7 @@
     aborter = null;
     schliesseFahrzeugModal();
     schliesseKlaerungModal();
+    aktualisiereKatalogButtons();
   }
 
   function zurueckZurEingabe(fehlerText) {
@@ -670,6 +675,9 @@
     finUnsicher = false;
     hatteFoto = false;
     sperreTeilewunsch(false);
+
+    katalogReset();
+    aktualisiereKatalogKontext();
 
     ergebnisAnsicht.hidden = true;
     ergebnisAnsicht.innerHTML = '';
@@ -1087,6 +1095,821 @@
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
   }
+
+  /* ============================================================
+     Katalog-Testmodus (FIN-basierter Teilekatalog)
+
+     Jeder Backend-Aufruf wird ausschließlich durch einen
+     ausdrücklichen Klick auf einen beschrifteten Button ausgelöst.
+     Upload, OCR-Bestätigung, Seitenladen, Texteingabe und Rendern
+     lösen KEINE Katalogabfrage aus.
+     ============================================================ */
+  const katalogTest = ein('katalogTest');
+  const katalogTeilewunschEl = ein('katalogTeilewunsch');
+  const katalogPositionEl = ein('katalogPosition');
+  const katalogFinEl = ein('katalogFin');
+  const katalogHinweis = ein('katalogHinweis');
+  const katalogZaehler = ein('katalogZaehler');
+  const katalogVehicleBtn = ein('katalogVehicleBtn');
+  const katalogAbbrechenBtn = ein('katalogAbbrechenBtn');
+  const katalogStatus = ein('katalogStatus');
+  const katalogSchrittFahrzeug = ein('katalogSchrittFahrzeug');
+  const katalogFahrzeugDaten = ein('katalogFahrzeugDaten');
+  const katalogFahrzeugBestaetigenBtn = ein('katalogFahrzeugBestaetigenBtn');
+  const katalogSchrittGruppen = ein('katalogSchrittGruppen');
+  const katalogGruppenListe = ein('katalogGruppenListe');
+  const katalogArtikelBtn = ein('katalogArtikelBtn');
+  const katalogSchrittArtikel = ein('katalogSchrittArtikel');
+  const katalogArtikelHinweis = ein('katalogArtikelHinweis');
+  const katalogArtikelListe = ein('katalogArtikelListe');
+  const katalogMehrArtikelBtn = ein('katalogMehrArtikelBtn');
+  const katalogSchrittArtikelDetail = ein('katalogSchrittArtikelDetail');
+  const katalogArtikelDetail = ein('katalogArtikelDetail');
+  const katalogKriterienVehicleBtn = ein('katalogKriterienVehicleBtn');
+  const katalogKriterienArtikelBtn = ein('katalogKriterienArtikelBtn');
+  const katalogOeBtn = ein('katalogOeBtn');
+  const katalogKriterienVehicle = ein('katalogKriterienVehicle');
+  const katalogKriterienArtikel = ein('katalogKriterienArtikel');
+  const katalogOeRefs = ein('katalogOeRefs');
+
+  const FIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
+
+  let katalogStatusInfo = null;      // Antwort von /api/katalog/status
+  let katalogVerfuegbar = false;     // enabled !== false
+  let katalogTestId = '';            // Sitzungs-ID (data.testId)
+  let katalogFahrzeug = null;        // bestätigbares Katalogfahrzeug
+  let katalogFahrzeugBestaetigt = false;
+  let katalogKategorie = null;       // manuell gewählte Blattkategorie
+  let katalogSeite = 1;              // aktuelle Artikelseite
+  let katalogAktiverArtikel = null;  // manuell gewählter Artikel
+  let katalogBusy = false;           // laufende Katalog-Anfrage
+  let katalogAborter = null;         // AbortController der Katalog-Anfrage
+  let katalogAbgebrochen = false;
+
+  /* ---------- Kontext / Sichtbarkeit / Buttons ---------- */
+
+  function katalogFinGueltig() {
+    return FIN_REGEX.test(String(finFinal || '').trim().toUpperCase());
+  }
+
+  function katalogZugangOk() {
+    return Boolean(katalogStatusInfo && katalogStatusInfo.zugangKonfiguriert === true);
+  }
+
+  function aktualisiereKatalogKontext() {
+    if (!katalogTest) return;
+    const wunsch = (teilewunschAktuell || teilewunsch.value || '').trim();
+    const p = freigabeTeilewunsch || {};
+    const position =
+      (p.position && String(p.position).trim()) ||
+      (p.normalized_part && String(p.normalized_part).trim()) ||
+      '';
+    katalogTeilewunschEl.textContent = wunsch || '–';
+    katalogPositionEl.textContent = position || '–';
+    katalogFinEl.textContent = finFinal || '–';
+    aktualisiereKatalogSichtbarkeit();
+    aktualisiereKatalogButtons();
+  }
+
+  function aktualisiereKatalogSichtbarkeit() {
+    if (!katalogTest) return;
+    // Bereich erscheint erst nach bestätigten Fahrzeugdaten.
+    if (!katalogVerfuegbar || !fahrzeugdaten) {
+      katalogTest.hidden = true;
+      return;
+    }
+    katalogTest.hidden = false;
+
+    const teile = [];
+    if (!katalogZugangOk()) {
+      teile.push('Katalog-Testzugang ist serverseitig nicht konfiguriert.');
+    } else {
+      teile.push(
+        'Beim ersten Aufruf fragt der Browser nach dem Katalog-Testzugang (HTTP-Basic-Auth). ' +
+        'Zugangsdaten werden nicht im Browser gespeichert.'
+      );
+    }
+    if (!katalogFinGueltig()) {
+      teile.push(
+        'Keine gültige bestätigte FIN (17 Zeichen, A–H/J–N/P/R–Z/0–9). ' +
+        'Bitte zuerst die Fahrzeugdaten inklusive FIN bestätigen – dann ist „Fahrzeug im Katalog suchen“ verfügbar.'
+      );
+    }
+    katalogHinweis.textContent = teile.join(' ');
+    katalogHinweis.className = 'hinweis-box' + (katalogZugangOk() ? '' : ' hinweis-box--warn');
+  }
+
+  function aktualisiereKatalogButtons() {
+    if (!katalogTest) return;
+    const altLaeuft = !loadingSection.hidden;   // alte Recherche aktiv
+    const sperre = katalogBusy || altLaeuft || !katalogZugangOk();
+
+    katalogVehicleBtn.disabled = sperre || !katalogFinGueltig();
+    katalogFahrzeugBestaetigenBtn.disabled = sperre;
+    katalogArtikelBtn.disabled = sperre || !katalogKategorie;
+    katalogMehrArtikelBtn.disabled = sperre;
+    katalogKriterienVehicleBtn.disabled = sperre || !katalogAktiverArtikel;
+    katalogKriterienArtikelBtn.disabled = sperre || !katalogAktiverArtikel;
+    katalogOeBtn.disabled = sperre || !katalogAktiverArtikel;
+    katalogAbbrechenBtn.hidden = !katalogBusy;
+  }
+
+  /* ---------- Statusanzeige ---------- */
+
+  function versteckeKatalogStatus() {
+    katalogStatus.hidden = true;
+    katalogStatus.textContent = '';
+    katalogStatus.className = 'katalog-status';
+  }
+
+  function setzeKatalogLadetext(text) {
+    katalogStatus.className = 'katalog-status katalog-status--laden';
+    katalogStatus.textContent = text;
+    katalogStatus.hidden = false;
+  }
+
+  function zeigeKatalogStatus(text, typ) {
+    katalogStatus.textContent = text;
+    katalogStatus.className = 'katalog-status' + (typ === 'warn' ? ' katalog-status--warn' : typ === 'error' ? ' katalog-status--error' : '');
+    katalogStatus.hidden = false;
+  }
+
+  function baueWarnBox(warns) {
+    const box = document.createElement('div');
+    box.className = 'hinweis-box hinweis-box--warn';
+    const liste = document.createElement('ul');
+    liste.className = 'liste';
+    warns.forEach((w) => {
+      const li = document.createElement('li');
+      li.textContent = String(w == null ? '' : w);
+      liste.appendChild(li);
+    });
+    box.appendChild(liste);
+    return box;
+  }
+
+  function baueDiagnose(auszug) {
+    const wrap = document.createElement('div');
+    wrap.className = 'katalog-diagnose';
+    const label = document.createElement('div');
+    label.className = 'num-label';
+    label.textContent = 'Schema-Diagnose (nur Testmodus, Rohantwort als Text)';
+    const pre = document.createElement('pre');
+    pre.className = 'katalog-diagnose-text';
+    pre.textContent = String(auszug);
+    wrap.append(label, pre);
+    return wrap;
+  }
+
+  function zeigeKatalogFehler(json, fallback) {
+    katalogStatus.innerHTML = '';
+    katalogStatus.className = 'katalog-status katalog-status--error';
+    katalogStatus.hidden = false;
+
+    const fehler = (json && json.error) || fallback || 'Der Katalog-Aufruf ist fehlgeschlagen.';
+    const text = document.createElement('p');
+    text.className = 'katalog-status-text';
+    text.textContent = fehler;
+    katalogStatus.appendChild(text);
+
+    if (json && json.status) {
+      const meta = document.createElement('p');
+      meta.className = 'katalog-status-meta';
+      meta.textContent = 'Status: ' + String(json.status);
+      katalogStatus.appendChild(meta);
+    }
+
+    const warns = Array.isArray(json && json.warnings) ? json.warnings.filter(Boolean) : [];
+    if (warns.length) katalogStatus.appendChild(baueWarnBox(warns));
+
+    const diagnose = json && json.data && json.data.diagnose;
+    if (diagnose && diagnose.auszug) katalogStatus.appendChild(baueDiagnose(diagnose.auszug));
+  }
+
+  function zeigeKatalogWarnungen(json) {
+    const warns = Array.isArray(json && json.warnings) ? json.warnings.filter(Boolean) : [];
+    if (!warns.length) return;
+    katalogStatus.innerHTML = '';
+    katalogStatus.className = 'katalog-status';
+    katalogStatus.hidden = false;
+    katalogStatus.appendChild(baueWarnBox(warns));
+  }
+
+  function behandleKatalogFehler(res, fallback) {
+    const json = res && res.json;
+    if (json && json.status && json.status !== 'ok') {
+      zeigeKatalogFehler(json, fallback);
+      return;
+    }
+    if (res && res.httpStatus === 401) {
+      zeigeKatalogFehler(
+        { status: 'unauthorized', error: 'Katalog-Testzugang erforderlich – der Browser fragt nach Benutzername und Passwort. Bitte Zugangsdaten eingeben und den Schritt erneut auslösen.' },
+        fallback
+      );
+      return;
+    }
+    if (res && res.httpStatus === 503) {
+      zeigeKatalogFehler(
+        { status: 'not_configured', error: 'Der Katalog-Testmodus ist serverseitig nicht verfügbar.' },
+        fallback
+      );
+      return;
+    }
+    zeigeKatalogFehler(json, fallback);
+  }
+
+  function aktualisiereZaehler(json) {
+    if (!json || typeof json.callsUsed !== 'number' || typeof json.callsRemaining !== 'number') return;
+    const max = katalogStatusInfo && katalogStatusInfo.maxCallsPerSearch;
+    katalogZaehler.textContent =
+      'Lokaler Zähler: ' + json.callsUsed + ' Aufrufe verwendet, ' + json.callsRemaining + ' verbleibend' +
+      (max != null ? ' (max. ' + max + ' pro Suchvorgang).' : '.') +
+      ' Lokaler Zähler für diesen Suchvorgang – NICHT das verbindliche Restkontingent des Anbieterkontos.';
+    katalogZaehler.hidden = false;
+  }
+
+  /* ---------- Anfrage-Helfer (Klick-ausgelöst) ---------- */
+
+  async function katalogAnfrage(pfad, body) {
+    katalogAbgebrochen = false;
+    katalogBusy = true;
+    katalogAborter = new AbortController();
+    suchenBtn.disabled = true;
+    aktualisiereKatalogButtons();
+    try {
+      const antwort = await fetch(pfad, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(body || {}),
+        signal: katalogAborter.signal,
+      });
+      const json = await antwort.json().catch(() => null);
+      return { httpOk: antwort.ok, httpStatus: antwort.status, json };
+    } finally {
+      katalogBusy = false;
+      katalogAborter = null;
+      suchenBtn.disabled = teilewunsch.disabled;
+      aktualisiereKatalogButtons();
+    }
+  }
+
+  katalogAbbrechenBtn.addEventListener('click', () => {
+    katalogAbgebrochen = true;
+    if (katalogAborter) katalogAborter.abort();
+    zeigeKatalogStatus('Katalog-Anfrage abgebrochen. Es wurden keine Folgeabfragen ausgeführt.', 'warn');
+  });
+
+  /* ---------- Schritt A: FIN → Katalogfahrzeug ---------- */
+
+  katalogVehicleBtn.addEventListener('click', katalogStarteFahrzeug);
+
+  async function katalogStarteFahrzeug() {
+    if (!katalogFinGueltig()) {
+      zeigeKatalogStatus('Keine gültige bestätigte FIN (17 Zeichen). Bitte zuerst die Fahrzeugdaten inklusive FIN bestätigen.', 'warn');
+      return;
+    }
+    const fin = String(finFinal).trim().toUpperCase();
+
+    versteckeKatalogStatus();
+    katalogSchrittFahrzeug.hidden = true;
+    katalogSchrittGruppen.hidden = true;
+    katalogSchrittArtikel.hidden = true;
+    katalogSchrittArtikelDetail.hidden = true;
+    katalogFahrzeugDaten.innerHTML = '';
+    katalogGruppenListe.innerHTML = '';
+    katalogArtikelListe.innerHTML = '';
+    katalogArtikelDetail.innerHTML = '';
+    katalogMehrArtikelBtn.hidden = true;
+    katalogArtikelHinweis.hidden = true;
+    katalogFahrzeug = null;
+    katalogFahrzeugBestaetigt = false;
+    katalogKategorie = null;
+    katalogAktiverArtikel = null;
+    katalogTestId = '';
+    katalogSeite = 1;
+
+    setzeKatalogLadetext('Fahrzeug wird im Katalog gesucht …');
+
+    let res;
+    try {
+      res = await katalogAnfrage('/api/katalog/vehicle', { fin });
+    } catch (err) {
+      if (katalogAbgebrochen) return;
+      zeigeKatalogStatus('Die Katalog-Anfrage ist fehlgeschlagen. Bitte erneut versuchen.', 'error');
+      return;
+    }
+    const json = res.json;
+    aktualisiereZaehler(json);
+
+    if (!json || json.status !== 'ok') {
+      behandleKatalogFehler(res, 'Das Fahrzeug konnte nicht im Katalog gefunden werden.');
+      return;
+    }
+
+    katalogTestId = (json.data && json.data.testId) || '';
+    katalogFahrzeug = (json.data && json.data.fahrzeug) || null;
+    zeigeKatalogFahrzeug(katalogFahrzeug);
+    versteckeKatalogStatus();
+    zeigeKatalogWarnungen(json);
+    katalogSchrittFahrzeug.hidden = false;
+    katalogSchrittFahrzeug.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function zeigeKatalogFahrzeug(fz) {
+    katalogFahrzeugDaten.innerHTML = '';
+    if (!fz) {
+      katalogFahrzeugDaten.innerHTML = '<div class="muted">Keine Fahrzeugdaten erhalten.</div>';
+      return;
+    }
+    const motor = fz.motor || {};
+    const zeilen = [
+      ['Hersteller', fz.hersteller],
+      ['Modell', fz.modell],
+      ['Motorcode', motor.motorcode],
+      ['Leistung', motor.leistung],
+      ['Hubraum', motor.hubraum],
+      ['Kraftstoff', motor.kraftstoff],
+      ['Bauzeit', motor.bauzeit],
+      ['Katalog-Fahrzeug-ID', fz.vehicleId],
+    ];
+    zeilen.forEach(([label, wert]) => {
+      const roh = wert == null ? '' : String(wert).trim();
+      if (!roh) return;
+      katalogFahrzeugDaten.insertAdjacentHTML('beforeend', kvZeile(label, roh));
+    });
+    if (!katalogFahrzeugDaten.children.length) {
+      katalogFahrzeugDaten.innerHTML = '<div class="muted">Keine Fahrzeugdaten erhalten.</div>';
+    }
+  }
+
+  /* ---------- Schritt B: Katalogfahrzeug bestätigen → Teilegruppen ---------- */
+
+  katalogFahrzeugBestaetigenBtn.addEventListener('click', () => {
+    if (!katalogTestId) {
+      zeigeKatalogStatus('Keine gültige Katalogsitzung. Bitte „Fahrzeug im Katalog suchen“ erneut ausführen.', 'warn');
+      return;
+    }
+    katalogFahrzeugBestaetigt = true;
+    katalogLadeGruppen();
+  });
+
+  async function katalogLadeGruppen() {
+    if (!katalogTestId) return;
+    versteckeKatalogStatus();
+    katalogSchrittGruppen.hidden = true;
+    katalogSchrittArtikel.hidden = true;
+    katalogSchrittArtikelDetail.hidden = true;
+    katalogGruppenListe.innerHTML = '';
+    katalogArtikelListe.innerHTML = '';
+    katalogMehrArtikelBtn.hidden = true;
+    katalogKategorie = null;
+    katalogAktiverArtikel = null;
+    katalogSeite = 1;
+
+    setzeKatalogLadetext('Teilegruppen werden geladen …');
+
+    let res;
+    try {
+      res = await katalogAnfrage('/api/katalog/groups', { testId: katalogTestId });
+    } catch (err) {
+      if (katalogAbgebrochen) return;
+      zeigeKatalogStatus('Die Katalog-Anfrage ist fehlgeschlagen. Bitte erneut versuchen.', 'error');
+      return;
+    }
+    const json = res.json;
+    aktualisiereZaehler(json);
+
+    if (!json || json.status !== 'ok') {
+      behandleKatalogFehler(res, 'Die Teilegruppen konnten nicht geladen werden.');
+      return;
+    }
+    const gruppen = (json.data && json.data.gruppen) || [];
+    if (!Array.isArray(gruppen) || !gruppen.length) {
+      zeigeKatalogFehler({ status: 'no_results', error: 'Es wurden keine Teilegruppen geliefert.', warnings: json.warnings }, null);
+      return;
+    }
+    gruppen.forEach((g) => katalogGruppenListe.appendChild(baueGruppeKnoten(g)));
+    versteckeKatalogStatus();
+    zeigeKatalogWarnungen(json);
+    katalogSchrittGruppen.hidden = false;
+    katalogSchrittGruppen.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function baueGruppeKnoten(node) {
+    const n = node || {};
+    const kinder = Array.isArray(n.children) ? n.children.filter(Boolean) : [];
+    const name = n.name ? String(n.name) : 'Ohne Bezeichnung';
+    const categoryId = n.categoryId ? String(n.categoryId) : '';
+
+    if (kinder.length) {
+      const details = document.createElement('details');
+      details.className = 'katalog-gruppe';
+      const summary = document.createElement('summary');
+      summary.className = 'katalog-gruppe-name';
+      summary.textContent = name;
+      details.appendChild(summary);
+      const ul = document.createElement('ul');
+      ul.className = 'katalog-gruppe-kinder';
+      kinder.forEach((k) => ul.appendChild(baueGruppeKnoten(k)));
+      details.appendChild(ul);
+      return details;
+    }
+
+    const blatt = document.createElement('div');
+    blatt.className = 'katalog-gruppe-blatt';
+    if (!categoryId) {
+      const span = document.createElement('span');
+      span.className = 'katalog-gruppe-name';
+      span.textContent = name + ' (ohne Kategorie-ID)';
+      blatt.appendChild(span);
+      return blatt;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'katalog-gruppe-btn';
+    btn.textContent = name;
+    btn.addEventListener('click', () => {
+      katalogKategorie = { categoryId, name };
+      katalogGruppenListe
+        .querySelectorAll('.katalog-gruppe-btn--aktiv')
+        .forEach((b) => b.classList.remove('katalog-gruppe-btn--aktiv'));
+      btn.classList.add('katalog-gruppe-btn--aktiv');
+      aktualisiereKatalogButtons();
+    });
+    blatt.appendChild(btn);
+    return blatt;
+  }
+
+  /* ---------- Schritt C: Artikel der gewählten Kategorie ---------- */
+
+  katalogArtikelBtn.addEventListener('click', () => {
+    if (!katalogTestId || !katalogKategorie) {
+      zeigeKatalogStatus('Bitte zuerst eine Blattkategorie auswählen.', 'warn');
+      return;
+    }
+    katalogSeite = 1;
+    katalogLadeArtikel(true);
+  });
+
+  katalogMehrArtikelBtn.addEventListener('click', () => {
+    if (!katalogTestId || !katalogKategorie) return;
+    katalogSeite += 1;
+    katalogLadeArtikel(false);
+  });
+
+  async function katalogLadeArtikel(ersetzen) {
+    if (!katalogTestId || !katalogKategorie) return;
+    versteckeKatalogStatus();
+    if (ersetzen) {
+      katalogArtikelListe.innerHTML = '';
+      katalogAktiverArtikel = null;
+      katalogSchrittArtikelDetail.hidden = true;
+      katalogArtikelDetail.innerHTML = '';
+      katalogMehrArtikelBtn.hidden = true;
+      katalogArtikelHinweis.hidden = true;
+    }
+
+    setzeKatalogLadetext('Artikel werden geladen …');
+
+    let res;
+    try {
+      res = await katalogAnfrage('/api/katalog/articles', {
+        testId: katalogTestId,
+        categoryId: katalogKategorie.categoryId,
+        page: katalogSeite,
+      });
+    } catch (err) {
+      if (katalogAbgebrochen) return;
+      zeigeKatalogStatus('Die Katalog-Anfrage ist fehlgeschlagen. Bitte erneut versuchen.', 'error');
+      return;
+    }
+    const json = res.json;
+    aktualisiereZaehler(json);
+
+    if (!json || json.status !== 'ok') {
+      if (!ersetzen) katalogSeite -= 1;
+      behandleKatalogFehler(res, 'Die Artikel konnten nicht geladen werden.');
+      return;
+    }
+
+    const artikel = (json.data && json.data.artikel) || [];
+    if (!Array.isArray(artikel)) {
+      if (!ersetzen) katalogSeite -= 1;
+      behandleKatalogFehler(res, 'Die Artikel konnten nicht geladen werden.');
+      return;
+    }
+    artikel.forEach((a) => katalogArtikelListe.appendChild(baueArtikelKarte(a)));
+
+    const seite = (json.data && json.data.seite) || {};
+    const unvollstaendig = seite.unvollstaendig === true;
+    katalogMehrArtikelBtn.hidden = !unvollstaendig;
+    if (unvollstaendig) {
+      katalogArtikelHinweis.textContent =
+        'Diese Seite ist möglicherweise unvollständig (Seite ' + (seite.page || katalogSeite) + ', ' +
+        (seite.anzahl != null ? seite.anzahl : artikel.length) + ' Einträge). Kein vollständiger Katalog-Abzug.';
+      katalogArtikelHinweis.hidden = false;
+    } else {
+      katalogArtikelHinweis.hidden = true;
+    }
+
+    versteckeKatalogStatus();
+    zeigeKatalogWarnungen(json);
+    katalogSchrittArtikel.hidden = false;
+    if (ersetzen) katalogSchrittArtikel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function baueArtikelKarte(a) {
+    const art = a || {};
+    const karte = document.createElement('div');
+    karte.className = 'katalog-artikel-karte';
+
+    const kopf = document.createElement('div');
+    kopf.className = 'item-kopf';
+    const titel = document.createElement('span');
+    titel.className = 'item-titel mono';
+    titel.textContent = String(art.articleNumber || art.productName || 'Artikel');
+    kopf.appendChild(titel);
+    karte.appendChild(kopf);
+
+    const zeilen = [
+      ['Bezeichnung', art.productName],
+      ['Lieferant/Marke', art.supplierName],
+      ['articleId', art.articleId],
+      ['productId', art.productId],
+    ];
+    zeilen.forEach(([label, wert]) => {
+      const roh = wert == null ? '' : String(wert).trim();
+      if (!roh) return;
+      karte.insertAdjacentHTML('beforeend', kvZeile(label, roh));
+    });
+
+    const waehlen = document.createElement('button');
+    waehlen.type = 'button';
+    waehlen.className = 'btn btn-ghost katalog-artikel-waehlen';
+    waehlen.textContent = 'Diesen Artikel wählen';
+    if (!art.articleId) {
+      waehlen.disabled = true;
+    } else {
+      waehlen.addEventListener('click', () => {
+        katalogAktiverArtikel = {
+          articleId: String(art.articleId),
+          articleNumber: art.articleNumber,
+          productName: art.productName,
+          supplierName: art.supplierName,
+          productId: art.productId,
+        };
+        katalogArtikelListe
+          .querySelectorAll('.katalog-artikel-karte--aktiv')
+          .forEach((k) => k.classList.remove('katalog-artikel-karte--aktiv'));
+        karte.classList.add('katalog-artikel-karte--aktiv');
+        zeigeArtikelDetail();
+      });
+    }
+    karte.appendChild(waehlen);
+    return karte;
+  }
+
+  /* ---------- Schritt D: Artikeldetail ---------- */
+
+  function zeigeArtikelDetail() {
+    const a = katalogAktiverArtikel || {};
+    katalogArtikelDetail.innerHTML = '';
+    const zeilen = [
+      ['Artikelnummer', a.articleNumber],
+      ['Bezeichnung', a.productName],
+      ['Lieferant/Marke', a.supplierName],
+      ['articleId', a.articleId],
+      ['productId', a.productId],
+    ];
+    zeilen.forEach(([label, wert]) => {
+      const roh = wert == null ? '' : String(wert).trim();
+      if (!roh) return;
+      katalogArtikelDetail.insertAdjacentHTML('beforeend', kvZeile(label, roh));
+    });
+    if (!katalogArtikelDetail.children.length) {
+      katalogArtikelDetail.innerHTML = '<div class="muted">Keine Artikeldaten vorhanden.</div>';
+    }
+
+    // Ergebnisse der Detailabfragen zurücksetzen – keine automatischen Folgeschritte.
+    katalogKriterienVehicle.hidden = true;
+    katalogKriterienVehicle.innerHTML = '';
+    katalogKriterienArtikel.hidden = true;
+    katalogKriterienArtikel.innerHTML = '';
+    katalogOeRefs.hidden = true;
+    katalogOeRefs.innerHTML = '';
+
+    katalogSchrittArtikelDetail.hidden = false;
+    katalogSchrittArtikelDetail.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    aktualisiereKatalogButtons();
+  }
+
+  katalogKriterienVehicleBtn.addEventListener('click', () => katalogLadeKriterien('vehicle'));
+  katalogKriterienArtikelBtn.addEventListener('click', () => katalogLadeKriterien('article'));
+  katalogOeBtn.addEventListener('click', katalogLadeOeReferenzen);
+
+  async function katalogLadeKriterien(art) {
+    if (!katalogTestId || !katalogAktiverArtikel) {
+      zeigeKatalogStatus('Bitte zuerst einen Artikel wählen.', 'warn');
+      return;
+    }
+    const istVehicle = art === 'vehicle';
+    const ziel = istVehicle ? katalogKriterienVehicle : katalogKriterienArtikel;
+    const pfad = istVehicle ? '/api/katalog/criteria/vehicle' : '/api/katalog/criteria/article';
+    versteckeKatalogStatus();
+    ziel.hidden = true;
+    ziel.innerHTML = '';
+    setzeKatalogLadetext('Kriterien werden geladen …');
+
+    let res;
+    try {
+      res = await katalogAnfrage(pfad, { testId: katalogTestId, articleId: katalogAktiverArtikel.articleId });
+    } catch (err) {
+      if (katalogAbgebrochen) return;
+      zeigeKatalogStatus('Die Katalog-Anfrage ist fehlgeschlagen. Bitte erneut versuchen.', 'error');
+      return;
+    }
+    const json = res.json;
+    aktualisiereZaehler(json);
+
+    if (!json || json.status !== 'ok') {
+      behandleKatalogFehler(res, 'Die Kriterien konnten nicht geladen werden.');
+      return;
+    }
+
+    const kriterien = (json.data && json.data.kriterien) || [];
+    const keinPass = json.data && json.data.kein_passformnachweis === true;
+    if (keinPass || !Array.isArray(kriterien) || !kriterien.length) {
+      const p = document.createElement('p');
+      p.className = 'hinweis-box hinweis-box--warn';
+      p.textContent = 'Leere Antwort – KEIN Passformnachweis. Eine leere Kriterienliste belegt keine Passgenauigkeit.';
+      ziel.appendChild(p);
+    } else {
+      kriterien.forEach((kr) => ziel.appendChild(baueKriteriumKarte(kr)));
+    }
+    ziel.hidden = false;
+    versteckeKatalogStatus();
+    zeigeKatalogWarnungen(json);
+  }
+
+  function baueKriteriumKarte(kr) {
+    const k = kr || {};
+    const div = document.createElement('div');
+    div.className = 'katalog-kriterium';
+
+    const name = document.createElement('span');
+    name.className = 'katalog-kriterium-name';
+    name.textContent = String(k.name == null ? '' : k.name) || 'Kriterium';
+    const value = document.createElement('span');
+    value.className = 'katalog-kriterium-wert';
+    value.textContent = String(k.value == null ? '' : k.value);
+    div.append(name, value);
+
+    const wf = k.weitere_felder && typeof k.weitere_felder === 'object' ? k.weitere_felder : null;
+    if (wf) {
+      Object.keys(wf).forEach((key) => {
+        const v = wf[key];
+        if (v == null || typeof v === 'object') return;
+        div.insertAdjacentHTML('beforeend', kvZeile(key, v));
+      });
+    }
+    return div;
+  }
+
+  async function katalogLadeOeReferenzen() {
+    if (!katalogTestId || !katalogAktiverArtikel) {
+      zeigeKatalogStatus('Bitte zuerst einen Artikel wählen.', 'warn');
+      return;
+    }
+    versteckeKatalogStatus();
+    katalogOeRefs.hidden = true;
+    katalogOeRefs.innerHTML = '';
+    setzeKatalogLadetext('OE-Querverweise werden geladen …');
+
+    let res;
+    try {
+      res = await katalogAnfrage('/api/katalog/oe-references', {
+        testId: katalogTestId,
+        articleId: katalogAktiverArtikel.articleId,
+      });
+    } catch (err) {
+      if (katalogAbgebrochen) return;
+      zeigeKatalogStatus('Die Katalog-Anfrage ist fehlgeschlagen. Bitte erneut versuchen.', 'error');
+      return;
+    }
+    const json = res.json;
+    aktualisiereZaehler(json);
+
+    if (!json || json.status !== 'ok') {
+      behandleKatalogFehler(res, 'Die OE-Querverweise konnten nicht geladen werden.');
+      return;
+    }
+
+    const d = json.data || {};
+    katalogOeRefs.appendChild(baueRefGruppe('OEM/OES-Kandidaten', d.oem_oes));
+    katalogOeRefs.appendChild(baueRefGruppe('IAM-Alternativen', d.iam_alternativen));
+    katalogOeRefs.appendChild(baueRefGruppe('Unklassifiziert', d.unklassifiziert));
+    katalogOeRefs.hidden = false;
+    versteckeKatalogStatus();
+    zeigeKatalogWarnungen(json);
+  }
+
+  function baueRefGruppe(titel, liste) {
+    const wrap = document.createElement('div');
+    wrap.className = 'katalog-ref-gruppe';
+    const h = document.createElement('div');
+    h.className = 'num-label';
+    h.textContent = titel;
+    wrap.appendChild(h);
+
+    const arr = Array.isArray(liste) ? liste.filter(Boolean) : [];
+    if (!arr.length) {
+      const empty = document.createElement('div');
+      empty.className = 'num-empty';
+      empty.textContent = 'Keine Einträge.';
+      wrap.appendChild(empty);
+      return wrap;
+    }
+    arr.forEach((r) => {
+      const item = document.createElement('div');
+      item.className = 'katalog-ref-item';
+      const zeilen = [['Nummer', r && r.nummer], ['Marke', r && r.marke], ['Typ (roh)', r && r.typRoh]];
+      zeilen.forEach(([label, wert]) => {
+        const roh = wert == null ? '' : String(wert).trim();
+        if (roh) item.insertAdjacentHTML('beforeend', kvZeile(label, roh));
+      });
+      if (!item.children.length) item.innerHTML = '<div class="muted">Keine Angaben.</div>';
+      wrap.appendChild(item);
+    });
+    return wrap;
+  }
+
+  /* ---------- Reset / Init ---------- */
+
+  function katalogReset() {
+    if (katalogAborter) {
+      try { katalogAborter.abort(); } catch (e) { /* bewusst ignoriert */ }
+      katalogAborter = null;
+    }
+    katalogBusy = false;
+    katalogAbgebrochen = false;
+    katalogTestId = '';
+    katalogFahrzeug = null;
+    katalogFahrzeugBestaetigt = false;
+    katalogKategorie = null;
+    katalogAktiverArtikel = null;
+    katalogSeite = 1;
+
+    if (!katalogTest) return;
+
+    katalogFahrzeugDaten.innerHTML = '';
+    katalogGruppenListe.innerHTML = '';
+    katalogArtikelListe.innerHTML = '';
+    katalogArtikelDetail.innerHTML = '';
+    katalogKriterienVehicle.innerHTML = '';
+    katalogKriterienVehicle.hidden = true;
+    katalogKriterienArtikel.innerHTML = '';
+    katalogKriterienArtikel.hidden = true;
+    katalogOeRefs.innerHTML = '';
+    katalogOeRefs.hidden = true;
+    katalogSchrittFahrzeug.hidden = true;
+    katalogSchrittGruppen.hidden = true;
+    katalogSchrittArtikel.hidden = true;
+    katalogSchrittArtikelDetail.hidden = true;
+    katalogMehrArtikelBtn.hidden = true;
+    katalogArtikelHinweis.hidden = true;
+    katalogZaehler.hidden = true;
+    katalogZaehler.textContent = '';
+    versteckeKatalogStatus();
+  }
+
+  async function katalogInit() {
+    try {
+      const antwort = await fetch('/api/katalog/status', { credentials: 'same-origin' });
+      const json = await antwort.json().catch(() => null);
+      if (!antwort.ok || !json) {
+        katalogVerfuegbar = false;
+        if (katalogTest) katalogTest.hidden = true;
+        return;
+      }
+      katalogStatusInfo = json;
+      if (json.enabled === false) {
+        katalogVerfuegbar = false;
+        if (katalogTest) katalogTest.hidden = true;
+        return;
+      }
+      katalogVerfuegbar = true;
+    } catch (e) {
+      katalogVerfuegbar = false;
+      if (katalogTest) katalogTest.hidden = true;
+      return;
+    }
+    aktualisiereKatalogKontext();
+  }
+
+  teilewunsch.addEventListener('input', aktualisiereKatalogKontext);
+
+  katalogInit();
 
   /* ============================================================
      Icons
