@@ -98,45 +98,46 @@
       <div id="chatsListe" class="karten-liste"></div>
       <p id="chatsLeer" class="leer-hinweis">Noch keine übergebenen Anfragen vorhanden.</p>
 
-      <!-- ===== Anfrage-Detail ===== -->
-      <div id="anfrageDetail" class="detail-bereich" hidden>
-        <button id="anfrageDetailZurueck" class="btn btn-ghost" type="button">Zurück zur Anfragenliste</button>
-
-        <div class="detail-kopf">
-          <h3 id="anfrageTitel" class="detail-titel">–</h3>
-          <div class="row"><span class="label">Kunde</span><span class="value" id="anfrageKunde">–</span></div>
-          <div class="row"><span class="label">Fahrzeug</span><span class="value" id="anfrageFahrzeug">–</span></div>
-          <div class="row"><span class="label">FIN</span><span class="value mono" id="anfrageFin">–</span></div>
-          <div class="row"><span class="label">HSN / TSN</span><span class="value mono" id="anfrageHsnTsn">–</span></div>
-          <div class="row"><span class="label">Teilewunsch</span><span class="value" id="anfrageTeil">–</span></div>
-          <div class="row"><span class="label">Menge</span><span class="value" id="anfrageMenge">–</span></div>
-          <div class="row"><span class="label">Kundenkommentar</span><span class="value" id="anfrageKommentar">–</span></div>
-          <div class="row"><span class="label">Erstellt</span><span class="value" id="anfrageErstellt">–</span></div>
-          <div class="row"><span class="label">Letzte Aktivität</span><span class="value" id="anfrageAktualisiert">–</span></div>
-          <div class="row"><span class="label">Status</span><span class="value" id="anfrageStatusWert">–</span></div>
-          <div class="row"><span class="label">Übernommen von</span><span class="value" id="anfrageUebernommenVon">–</span></div>
+      <!-- ===== Anfrage-Detail als Chat ===== -->
+      <div id="anfrageDetail" class="chat-detail" hidden>
+        <div class="chat-detail-kopf">
+          <button id="anfrageDetailZurueck" class="btn btn-ghost btn-klein" type="button">Zurück</button>
+          <div class="chat-detail-kopf-info">
+            <h3 id="anfrageTitel" class="chat-detail-titel">–</h3>
+            <div class="chat-chips">
+              <span class="chat-chip">Kunde: <b id="anfrageKunde">–</b></span>
+              <span class="chat-chip">Fahrzeug: <b id="anfrageFahrzeug">–</b></span>
+              <span class="chat-chip mono" id="anfrageFinChip" hidden>FIN <b id="anfrageFin">–</b></span>
+              <span class="chat-chip mono" id="anfrageHsnTsnChip" hidden>HSN/TSN <b id="anfrageHsnTsn">–</b></span>
+            </div>
+          </div>
+          <div class="chat-detail-kopf-status">
+            <span id="anfrageStatusWert"></span>
+            <label class="chat-status-label" for="anfrageStatusSelect">Status</label>
+            <select id="anfrageStatusSelect" class="status-select status-select--mini" aria-label="Status ändern"></select>
+            <span id="anfrageStatusHinweis" class="chat-status-hinweis" role="status" hidden></span>
+          </div>
         </div>
 
         <p id="anfrageDetailFehler" class="auth-fehler" role="alert" hidden></p>
+
+        <div class="chat-detail-teile">
+          <span class="chat-chip">Teilewunsch: <b id="anfrageTeil">–</b></span>
+          <span class="chat-chip">Menge: <b id="anfrageMenge">–</b></span>
+          <span class="chat-chip" id="anfrageKommentarChip" hidden>Kommentar: <b id="anfrageKommentar">–</b></span>
+          <span class="chat-chip">Übernommen von: <b id="anfrageUebernommenVon">–</b></span>
+          <span class="chat-chip">Letzte Aktivität: <b id="anfrageAktualisiert">–</b></span>
+        </div>
 
         <div id="anfrageUebernahmeBox" class="uebernahme-box" hidden>
           <p id="anfrageUebernahmeHinweis" class="muted"></p>
           <button id="anfrageUebernehmen" class="btn btn-primary" type="button">Chat übernehmen</button>
         </div>
 
-        <div class="detail-notiz">
-          <label class="detail-notiz-label" for="anfrageStatusSelect">Status ändern</label>
-          <select id="anfrageStatusSelect" class="status-select"></select>
-          <p id="anfrageStatusHinweis" class="auth-fehler" role="alert" hidden></p>
-          <button id="anfrageStatusSpeichern" class="btn btn-primary" type="button">Status speichern</button>
-        </div>
-
-        <h4 class="detail-untertitel">Chatverlauf</h4>
-        <div id="anfrageVerlauf" class="chat-verlauf"></div>
+        <div id="anfrageVerlauf" class="chat-verlauf" aria-live="polite"></div>
         <p id="anfrageVerlaufLeer" class="leer-hinweis" hidden>Kein Chatverlauf vorhanden.</p>
 
-        <form id="anfrageAntwortForm" class="chat-eingabe">
-          <label class="detail-notiz-label" for="anfrageAntwortText">Antwort an den Kunden</label>
+        <form id="anfrageAntwortForm" class="chat-eingabe" hidden>
           <textarea id="anfrageAntwortText" rows="2" placeholder="Nachricht an den Kunden …"></textarea>
           <p id="anfrageAntwortFehler" class="auth-fehler" role="alert" hidden></p>
           <div class="chat-eingabe-aktionen">

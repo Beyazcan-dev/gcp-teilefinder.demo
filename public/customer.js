@@ -411,11 +411,15 @@
   function nachrichtBlase(m) {
     var istKi = m.rolle === 'assistant';
     var istSystem = m.rolle === 'system';
+    var istStaff = m.rolle === 'staff';
     var klassen = istSystem
       ? 'chat-blase chat-blase--system'
-      : (istKi ? 'chat-blase chat-blase--ki' : 'chat-blase chat-blase--kunde');
+      : (istKi ? 'chat-blase chat-blase--ki' : (istStaff ? 'chat-blase chat-blase--staff' : 'chat-blase chat-blase--kunde'));
+    // Aus Kundensicht: eigene Beiträge ("Du"), KI ("GCP Assistent"),
+    // Mitarbeiter und Systemhinweise klar getrennt.
+    var rolle = istSystem ? 'Hinweis' : (istKi ? 'GCP Assistent' : (istStaff ? 'Mitarbeiter' : 'Du'));
     var blase = erzeuge('div', klassen);
-    blase.appendChild(erzeuge('span', 'chat-blase-rolle', istSystem ? 'Hinweis' : (istKi ? 'KI' : 'Du')));
+    blase.appendChild(erzeuge('span', 'chat-blase-rolle', rolle));
     blase.appendChild(erzeuge('p', 'chat-blase-text', m.text || ''));
     if (m.zeit) blase.appendChild(erzeuge('span', 'chat-blase-zeit', formatiereDatum(m.zeit)));
     return blase;

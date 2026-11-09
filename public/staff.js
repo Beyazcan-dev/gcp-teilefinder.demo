@@ -166,10 +166,20 @@
     }
 
     if (a.chatSessionId) {
-      var knopf = erzeuge('button', 'btn btn-ghost', a.uebernommenVon ? 'Chat öffnen' : 'Chat übernehmen');
-      knopf.type = 'button';
-      knopf.addEventListener('click', function () { oeffneAnfrage(a.id); });
-      karte.appendChild(knopf);
+      var aktionen = erzeuge('div', 'item-aktionen');
+      var oeffnen = erzeuge('button', 'btn btn-ghost', 'Chat öffnen');
+      oeffnen.type = 'button';
+      oeffnen.addEventListener('click', function () { oeffneAnfrage(a.id); });
+      aktionen.appendChild(oeffnen);
+
+      // Nur solange kein Mitarbeiter übernommen hat, den Übernahme-Button zeigen.
+      if (!a.uebernommenVon && !a.schreibgeschuetzt) {
+        var uebernehmen = erzeuge('button', 'btn btn-primary', 'Chat übernehmen');
+        uebernehmen.type = 'button';
+        uebernehmen.addEventListener('click', function () { oeffneUndUebernehme(a.id); });
+        aktionen.appendChild(uebernehmen);
+      }
+      karte.appendChild(aktionen);
     }
     return karte;
   }
@@ -225,12 +235,28 @@
 
   function oeffneAnfrage(id) {
     aktuellerAnfrageId = id;
+    // Detailansicht liegt im Chats-Reiter – diesen zuerst aktivieren.
+    aktiviereBereich('chats');
     var detail = document.getElementById('anfrageDetail');
     detail.hidden = false;
     ladeAnfrageDetail(id).then(function () {
       if (typeof detail.scrollIntoView === 'function') {
         detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
+    });
+  }
+
+  // Aus der Liste heraus öffnen und sofort verbindlich übernehmen.
+  function oeffneUndUebernehme(id) {
+    aktuellerAnfrageId = id;
+    aktiviereBereich('chats');
+    var detail = document.getElementById('anfrageDetail');
+    detail.hidden = false;
+    ladeAnfrageDetail(id).then(function () {
+      if (typeof detail.scrollIntoView === 'function') {
+        detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return uebernehmeChat();
     });
   }
 
@@ -259,6 +285,12 @@
     if (knoten) knoten.textContent = (wert === undefined || wert === null || wert === '') ? '–' : wert;
   }
 
+  // Chip-Zeilen im Kopf/der Teilzeile ein- bzw. ausblenden.
+  function setzeChip(id, sichtbar) {
+    var knoten = document.getElementById(id);
+    if (knoten) knoten.hidden = !sichtbar;
+  }
+
   function zeichneAnfrageDetail(json) {
     var a = json.anfrage || {};
     var fzg = json.fahrzeug || {};
@@ -271,9 +303,13 @@
     setzeDetail('anfrageTeil', teilewunsch(a));
     setzeDetail('anfrageMenge', a.quantity ? String(a.quantity) : '1');
     setzeDetail('anfrageKommentar', a.customerNote);
-    setzeDetail('anfrageErstellt', formatiereDatum(a.erstellt));
     setzeDetail('anfrageAktualisiert', formatiereDatum(a.aktualisiert));
     setzeDetail('anfrageUebernommenVon', a.uebernommenVon || 'Noch nicht übernommen');
+
+    // Nur belegte Zusatzinformationen als Chips zeigen, leere ausblenden.
+    setzeChip('anfrageFinChip', Boolean(fzg.fin));
+    setzeChip('anfrageHsnTsnChip', Boolean(fzg.hsn || fzg.tsn));
+    setzeChip('anfrageKommentarChip', Boolean(a.customerNote));
 
     // Statusanzeige als Badge.
     var statusWert = document.getElementById('anfrageStatusWert');
@@ -283,6 +319,12 @@
     // Statusauswahl auf den aktuellen Wert setzen.
     var select = document.getElementById('anfrageStatusSelect');
     select.value = a.status || 'neu';
+    select.setAttribute('data-letzter', select.value);
+    var statusHinweis = document.getElementById('anfrageStatusHinweis');
+    if (statusHinweis) {
+      statusHinweis.hidden = true;
+      statusHinweis.textContent = '';
+    }
 
     zeichneUebernahme(a);
     zeichneAntwortbereich(a);
@@ -350,6 +392,7 @@
         : 'Nur ' + (a.uebernommenVon || 'der übernehmende Mitarbeiter') + ' kann in diesem Chat antworten.';
       return;
     }
+    // Nach der Übernahme ist das Eingabefeld sofort verfügbar (kein Zwischenschritt).
     form.hidden = false;
     hinweis.hidden = true;
     abschluss.hidden = false;
@@ -362,7 +405,8 @@
     var klassen = istSystem
       ? 'chat-blase chat-blase--system'
       : (istStaff ? 'chat-blase chat-blase--staff' : (istKi ? 'chat-blase chat-blase--ki' : 'chat-blase chat-blase--kunde'));
-    var rolle = istSystem ? 'Hinweis' : (istStaff ? 'Mitarbeiter' : (istKi ? 'KI' : 'Kunde'));
+    // Aus Mitarbeitersicht: Kunde, GCP Assistent, eigener Beitrag ("Du"), Hinweis.
+    var rolle = istSystem ? 'Hinweis' : (istStaff ? 'Du' : (istKi ? 'GCP Assistent' : 'Kunde'));
     var blase = erzeuge('div', klassen);
     blase.appendChild(erzeuge('span', 'chat-blase-rolle', rolle));
     blase.appendChild(erzeuge('p', 'chat-blase-text', m.text || ''));
@@ -381,14 +425,16 @@
     }
   }
 
+  // Status über das Auswahlfeld ändern – getrennt vom Nachrichtenversand.
+  // Der Antwortbereich bleibt dabei sofort nutzbar.
   function speichereStatus() {
     if (!aktuellerAnfrageId) return;
     var select = document.getElementById('anfrageStatusSelect');
-    var knopf = document.getElementById('anfrageStatusSpeichern');
     var hinweis = document.getElementById('anfrageStatusHinweis');
+    var vorher = select.getAttribute('data-letzter') || select.value;
     hinweis.hidden = true;
     hinweis.textContent = '';
-    knopf.disabled = true;
+    select.disabled = true;
 
     holeJson('/api/staff/requests/' + encodeURIComponent(aktuellerAnfrageId) + '/status', {
       method: 'PATCH',
@@ -399,15 +445,19 @@
         if (r.status === 200 && json.ok) {
           return ladeAnfrageDetail(aktuellerAnfrageId).then(function () { return ladeChats(); });
         }
+        // Rücksetzen auf den letzten gültigen Wert.
+        select.value = vorher;
         hinweis.textContent = json.fehler || 'Status konnte nicht geändert werden.';
         hinweis.hidden = false;
       })
       .catch(function () {
+        select.value = vorher;
         hinweis.textContent = 'Status konnte nicht geändert werden.';
         hinweis.hidden = false;
       })
       .then(function () {
-        knopf.disabled = false;
+        select.disabled = false;
+        select.setAttribute('data-letzter', select.value);
       });
   }
 
@@ -434,7 +484,12 @@
       .then(function (r) {
         var json = r.json || {};
         if (r.status === 200 && json.ok) {
-          return ladeAnfrageDetail(aktuellerAnfrageId).then(function () { return ladeChats(); });
+          return ladeAnfrageDetail(aktuellerAnfrageId).then(function () {
+            // Nach der Übernahme steht das Eingabefeld sofort bereit und erhält den Fokus.
+            var feld = document.getElementById('anfrageAntwortText');
+            if (feld && !document.getElementById('anfrageAntwortForm').hidden) feld.focus();
+            return ladeChats();
+          });
         }
         fehlerBox.textContent = json.fehler || 'Der Chat konnte nicht übernommen werden.';
         fehlerBox.hidden = false;
@@ -936,7 +991,7 @@
       document.getElementById('anfrageDetail').hidden = true;
       aktuellerAnfrageId = null;
     });
-    document.getElementById('anfrageStatusSpeichern').addEventListener('click', speichereStatus);
+    document.getElementById('anfrageStatusSelect').addEventListener('change', speichereStatus);
     document.getElementById('anfrageUebernehmen').addEventListener('click', uebernehmeChat);
     document.getElementById('anfrageAbschliessen').addEventListener('click', schliesseAnfrage);
     document.getElementById('anfrageAntwortForm').addEventListener('submit', function (e) {

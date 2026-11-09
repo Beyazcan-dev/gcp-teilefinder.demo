@@ -985,6 +985,163 @@
   padding: 8px 20px;
 }
 
+/* ===== Mitarbeiter-Chat: Detailansicht als Chat-Fenster ===== */
+
+/* Kleiner Button (z. B. "Zurück" in der Kopfzeile). */
+.btn-klein {
+  width: auto;
+  min-height: 38px;
+  padding: 6px 14px;
+  font-size: 0.85rem;
+}
+
+/* Aktionszeile in der Anfragekarte (Chat öffnen / Chat übernehmen). */
+.item-aktionen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.item-aktionen .btn {
+  width: auto;
+  min-height: 40px;
+  padding: 8px 16px;
+}
+
+.chat-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 22px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--shadow);
+  animation: fadeUp 0.3s var(--ease);
+}
+
+.chat-detail-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.chat-detail-kopf-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.chat-detail-titel {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  word-break: break-word;
+}
+
+/* Kompakte Kontext-Chips (Fahrzeug, FIN, Teilewunsch …). */
+.chat-chips,
+.chat-detail-teile {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-detail-teile {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--glass-border);
+}
+
+.chat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--glass-border);
+  color: var(--text-dim);
+  font-size: 0.76rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.chat-chip b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.chat-chip.mono b {
+  font-family: 'SF Mono', 'Consolas', monospace;
+  letter-spacing: 0.03em;
+  word-break: break-all;
+  white-space: normal;
+}
+
+/* Statusblock rechts in der Kopfzeile. */
+.chat-detail-kopf-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.chat-status-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+
+.status-select--mini {
+  width: auto;
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+}
+
+.chat-status-hinweis {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--warn, #fbbf24);
+  text-align: right;
+}
+
+/* Im Chat-Fenster darf der Verlauf höher werden. */
+.chat-detail .chat-verlauf {
+  max-height: 56vh;
+  margin-top: 0;
+}
+
+.chat-detail .chat-eingabe {
+  margin-top: 0;
+}
+
+@media (max-width: 560px) {
+  .chat-detail-kopf-status {
+    align-items: flex-start;
+    margin-left: 0;
+    width: 100%;
+  }
+  .chat-status-hinweis {
+    text-align: left;
+  }
+  .chat-detail .chat-verlauf {
+    max-height: 50vh;
+  }
+}
+
 /* ===== Reduzierte Bewegung ===== */
 @media (prefers-reduced-motion: reduce) {
   .auth-fehler,
