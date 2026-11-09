@@ -215,7 +215,10 @@ bleibt zusätzlich erhalten):
    die erkannten Felder zurück (FIN, HSN, TSN, Hersteller, Modell, Erstzulassung, Kraftstoff,
    Leistung, Hubraum). Unlesbare Werte bleiben leer – es wird nichts geraten; **nichts wird gespeichert**.
 4. Der Kunde prüft/korrigiert die Felder und bestätigt. Erst jetzt speichert
-   `POST /api/customer/vehicles` das Fahrzeug.
+   `POST /api/customer/vehicles` das Fahrzeug. Eine bereits geprüfte FIN wird **nicht**
+   erneut streng validiert; blockiert wird nur eine leere oder klar ungültige FIN
+   („Bitte FIN prüfen oder manuell eingeben.“). Eine von der OCR als unsicher markierte
+   FIN erscheint lediglich als dezenter Hinweis („Bitte FIN kurz prüfen.“) und blockiert nicht.
 5. Direkt danach wird automatisch `POST /api/chats/start` aufgerufen und der Chat für dieses
    Fahrzeug geöffnet. Das Bild selbst wird nie gespeichert.
 

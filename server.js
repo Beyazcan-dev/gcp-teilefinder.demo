@@ -1669,13 +1669,12 @@ app.post('/api/customer/vehicles', ...NUR_KUNDE, async (req, res) => {
       engine_displacement: feldText(body.engine_displacement, 40),
     };
 
-    // Serverseitige Mindestprüfung: mindestens eine Kennung muss vorliegen.
-    if (!fahrzeug.fin && !fahrzeug.hsn && !fahrzeug.tsn) {
-      return res.status(400).json({ fehler: 'Bitte mindestens die FIN oder HSN/TSN angeben.' });
-    }
-    // FIN-Format nur prüfen, wenn eine FIN vorliegt (keine Zeichen I, O, Q).
-    if (fahrzeug.fin && !/^[A-HJ-NPR-Z0-9]{5,17}$/.test(fahrzeug.fin)) {
-      return res.status(400).json({ fehler: 'Die FIN sieht nicht plausibel aus. Bitte prüfe deine Eingabe.' });
+    // Der Kunde hat die Daten im Scan-Dialog bereits geprüft und bestätigt.
+    // Daher hier nur eine minimale Sicherung: die FIN darf nicht leer sein und
+    // muss ein klar gültiges Format haben (nur A–Z/0–9, 5–17 Zeichen). Eine
+    // strengere Plausibilitätsprüfung entfällt, um Korrekturen nicht zu blockieren.
+    if (!fahrzeug.fin || !/^[A-Z0-9]{5,17}$/.test(fahrzeug.fin)) {
+      return res.status(400).json({ fehler: 'Bitte FIN prüfen oder manuell eingeben.' });
     }
 
     // Doppelte FIN beim gleichen Kunden vermeiden: bestehendes Fahrzeug zurückgeben.

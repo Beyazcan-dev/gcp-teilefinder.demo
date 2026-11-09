@@ -814,6 +814,14 @@
   letter-spacing: 0.04em;
 }
 
+/* Dezenter, nicht blockierender Hinweis zur FIN. */
+.scan-hinweis-fin {
+  margin: 6px 0 0;
+  font-size: 0.74rem;
+  color: var(--warn, #fbbf24);
+  opacity: 0.85;
+}
+
 .scan-manuell {
   align-self: flex-start;
   width: auto;

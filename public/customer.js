@@ -523,6 +523,12 @@
       'scanFin', 'scanHsn', 'scanTsn', 'scanHersteller', 'scanModell',
       'scanErstzulassung', 'scanKraftstoff', 'scanLeistung', 'scanHubraum'
     ].forEach(function (id) { setzeFeld(id, ''); });
+    setzeFinHinweis(false);
+  }
+
+  // Dezenter Hinweis auf eine unsichere FIN (blockiert das Speichern nicht).
+  function setzeFinHinweis(an) {
+    document.getElementById('scanFinHinweis').hidden = !an;
   }
 
   function setzeScanBild(datenUrl) {
@@ -611,6 +617,12 @@
     setzeFeld('scanKraftstoff', d.kraftstoff);
     setzeFeld('scanLeistung', d.leistung);
     setzeFeld('scanHubraum', d.hubraum);
+
+    // Nur ein dezenter Hinweis, wenn die OCR die FIN als unsicher markiert hat.
+    var unsicher = Array.isArray(d.unsichere_werte)
+      ? d.unsichere_werte.some(function (x) { return /fin/i.test(String(x || '')); })
+      : false;
+    setzeFinHinweis(d.fin_unsicher === true || unsicher);
   }
 
   function erkenneFahrzeugschein() {
@@ -660,10 +672,16 @@
       engine_power: feldWert('scanLeistung'),
       engine_displacement: feldWert('scanHubraum')
     };
-    if (!daten.fin && !daten.hsn && !daten.tsn) {
-      scanFehler('Bitte mindestens die FIN oder HSN/TSN angeben.');
+    // Der Kunde hat die Daten im Scan-Dialog bereits geprüft und bestätigt.
+    // Es blockiert nur eine leere oder klar ungültige FIN; das FIN-Feld bleibt
+    // dabei editierbar, damit der Kunde direkt korrigieren kann.
+    var fin = daten.fin.toUpperCase();
+    if (!fin || !/^[A-Z0-9]{5,17}$/.test(fin)) {
+      scanFehler('Bitte FIN prüfen oder manuell eingeben.');
+      document.getElementById('scanFin').focus();
       return;
     }
+    daten.fin = fin;
 
     var knopf = document.getElementById('scanSpeichern');
     speichert = true;
@@ -730,6 +748,9 @@
       waehleBild(this.files && this.files[0]);
     });
     document.getElementById('scanErkennenBtn').addEventListener('click', erkenneFahrzeugschein);
+    document.getElementById('scanFin').addEventListener('input', function () {
+      setzeFinHinweis(false);
+    });
     document.getElementById('scanVerwerfenBtn').addEventListener('click', function () {
       verwerfeScanBild();
       scanFehler('');
