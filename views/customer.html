@@ -56,16 +56,17 @@
 
       <section class="panel portal-panel" aria-labelledby="anfrageTitel">
         <h2 id="anfrageTitel" class="portal-titel">Teileanfrage starten</h2>
-        <p class="portal-leer">Wähle ein Fahrzeug aus und beschreibe im Chat, welches Teil du benötigst.</p>
-        <div id="fahrzeugAuswahl" class="karten-liste"></div>
-        <p id="fahrzeugLeer" class="leer-hinweis" hidden>
-          Es ist noch kein Fahrzeug hinterlegt. Bitte zuerst den Fahrzeugschein scannen (folgt) oder den Support kontaktieren.
-        </p>
-        <p id="anfrageFehler" class="auth-fehler" role="alert" hidden></p>
+        <p class="portal-leer">Scanne deinen Fahrzeugschein und beschreibe danach im Chat, welches Teil du benötigst.</p>
+
         <div class="portal-scan">
-          <button id="scanBtn" class="btn btn-ghost btn-large" type="button">Fahrzeugschein scannen</button>
-          <p id="scanHinweis" class="hinweis-box" role="status" hidden></p>
+          <button id="scanBtn" class="btn btn-primary btn-large" type="button">Fahrzeugschein scannen</button>
+          <p class="portal-scan-hinweis">Kamera am Handy oder Bild-Upload am PC. Das Bild wird nur zur Erkennung verarbeitet und nicht dauerhaft gespeichert.</p>
         </div>
+
+        <p class="detail-untertitel">Gespeicherte Fahrzeuge</p>
+        <div id="fahrzeugAuswahl" class="karten-liste"></div>
+        <p id="fahrzeugLeer" class="leer-hinweis" hidden>Noch kein Fahrzeug gespeichert. Scanne oben deinen Fahrzeugschein.</p>
+        <p id="anfrageFehler" class="auth-fehler" role="alert" hidden></p>
       </section>
 
       <section class="panel portal-panel" aria-labelledby="chatsTitel">
@@ -110,6 +111,93 @@
 
       <p id="chatReadonly" class="hinweis-box" hidden></p>
     </section>
+
+    <!-- ===== Scan-Dialog: Fahrzeugschein ===== -->
+    <div id="scanModal" class="scan-modal" hidden>
+      <div class="scan-dialog" role="dialog" aria-modal="true" aria-labelledby="scanTitel">
+        <div class="detail-kopf">
+          <h2 id="scanTitel" class="detail-titel">Fahrzeugschein scannen</h2>
+          <button id="scanSchliessen" class="btn btn-ghost" type="button">Schließen</button>
+        </div>
+
+        <!-- Schritt 1: Bild wählen und erkennen -->
+        <div id="scanSchrittBild" class="scan-schritt">
+          <p class="portal-leer">Nimm ein Foto deines Fahrzeugscheins auf oder wähle ein Bild aus. Achte auf gute Beleuchtung und Schärfe.</p>
+          <input id="scanKamera" class="scan-datei" type="file" accept="image/*" capture="environment" hidden />
+          <input id="scanUpload" class="scan-datei" type="file" accept="image/*" hidden />
+          <div class="scan-aktionen">
+            <button id="scanKameraBtn" class="btn btn-primary" type="button">Foto aufnehmen</button>
+            <button id="scanUploadBtn" class="btn btn-ghost" type="button">Bild hochladen</button>
+          </div>
+
+          <div id="scanVorschauBox" class="scan-vorschau" hidden>
+            <img id="scanVorschau" class="scan-vorschau-bild" alt="Vorschau des Fahrzeugscheins" />
+            <div class="scan-aktionen">
+              <button id="scanErkennenBtn" class="btn btn-primary" type="button">Fahrzeugschein erkennen</button>
+              <button id="scanVerwerfenBtn" class="btn btn-ghost" type="button">Anderes Bild</button>
+            </div>
+          </div>
+
+          <button id="scanManuellBtn" class="btn btn-ghost scan-manuell" type="button">Stattdessen manuell eingeben</button>
+        </div>
+
+        <!-- Schritt 2: erkannte Daten prüfen und bestätigen -->
+        <div id="scanSchrittDaten" class="scan-schritt" hidden>
+          <p class="portal-leer">Bitte prüfe die Angaben und korrigiere sie bei Bedarf. Leere Felder bleiben leer – es wird nichts geraten.</p>
+          <div class="scan-felder">
+            <div class="field scan-feld scan-feld--mono">
+              <label for="scanFin">FIN (Fahrgestellnummer)</label>
+              <input id="scanFin" type="text" maxlength="17" autocomplete="off" />
+            </div>
+            <div class="scan-feld-paar">
+              <div class="field scan-feld scan-feld--mono">
+                <label for="scanHsn">HSN</label>
+                <input id="scanHsn" type="text" maxlength="8" autocomplete="off" />
+              </div>
+              <div class="field scan-feld scan-feld--mono">
+                <label for="scanTsn">TSN</label>
+                <input id="scanTsn" type="text" maxlength="12" autocomplete="off" />
+              </div>
+            </div>
+            <div class="field scan-feld">
+              <label for="scanHersteller">Hersteller</label>
+              <input id="scanHersteller" type="text" maxlength="80" autocomplete="off" />
+            </div>
+            <div class="field scan-feld">
+              <label for="scanModell">Modell / Fahrzeugtyp</label>
+              <input id="scanModell" type="text" maxlength="120" autocomplete="off" />
+            </div>
+            <div class="scan-feld-paar">
+              <div class="field scan-feld">
+                <label for="scanErstzulassung">Erstzulassung</label>
+                <input id="scanErstzulassung" type="text" placeholder="JJJJ-MM-TT" autocomplete="off" />
+              </div>
+              <div class="field scan-feld">
+                <label for="scanKraftstoff">Kraftstoff</label>
+                <input id="scanKraftstoff" type="text" maxlength="40" autocomplete="off" />
+              </div>
+            </div>
+            <div class="scan-feld-paar">
+              <div class="field scan-feld">
+                <label for="scanLeistung">Leistung</label>
+                <input id="scanLeistung" type="text" maxlength="40" autocomplete="off" />
+              </div>
+              <div class="field scan-feld">
+                <label for="scanHubraum">Hubraum</label>
+                <input id="scanHubraum" type="text" maxlength="40" autocomplete="off" />
+              </div>
+            </div>
+          </div>
+          <div class="scan-aktionen">
+            <button id="scanSpeichern" class="btn btn-primary btn-large" type="button">Fahrzeug speichern und Chat starten</button>
+            <button id="scanZurueck" class="btn btn-ghost" type="button">Zurück</button>
+          </div>
+        </div>
+
+        <p id="scanLaedt" class="chat-laedt" role="status" hidden>Fahrzeugschein wird erkannt …</p>
+        <p id="scanFehler" class="auth-fehler" role="alert" hidden></p>
+      </div>
+    </div>
 
     <footer class="app-footer">Made by Beyaz Can Tilki</footer>
   </main>

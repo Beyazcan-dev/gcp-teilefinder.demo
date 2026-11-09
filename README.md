@@ -192,6 +192,8 @@ Endpunkte (alle serverseitig auf Rolle und Eigentum geprüft):
 
 | Methode & Route | Zugriff | Zweck |
 | --- | --- | --- |
+| `POST /api/customer/vehicles/scan` | `customer` | Fahrzeugschein-Foto → bestehende OCR-Logik, gibt erkannte Fahrzeugdaten zurück (speichert nichts) |
+| `POST /api/customer/vehicles` | `customer` | bestätigtes Fahrzeug speichern (serverseitig validiert, FIN-Duplikat beim selben Kunden wird vermieden) |
 | `POST /api/chats/start` | `customer` | Chat für ein bestätigtes Fahrzeug anlegen (Titel aus dem Fahrzeug) |
 | `POST /api/chats/:chatSessionId/message` | `customer` | Kunden-Nachricht speichern, Gemini aufrufen, Entwurf pflegen |
 | `GET /api/chats` | `customer` | eigene Chats („Letzte Chats“) |
@@ -201,6 +203,24 @@ Endpunkte (alle serverseitig auf Rolle und Eigentum geprüft):
 | `GET /api/staff/requests` | `staff` | übergebene Anfragen + Zähler neuer Anfragen |
 | `GET /api/staff/requests/:id` | `staff` | Anfrage-Detail inkl. Chatverlauf |
 | `PATCH /api/staff/requests/:id/status` | `staff` | Status ändern (im Nutzerkontext, damit der Trigger greift) |
+
+### Primärer Kundenablauf: Fahrzeugschein scannen
+
+Der bevorzugte Weg im Kundenportal beginnt mit dem Scan (die Auswahl gespeicherter Fahrzeuge
+bleibt zusätzlich erhalten):
+
+1. „Fahrzeugschein scannen“ öffnet den Scan-Dialog (Kamera am Handy, Bild-Upload am PC).
+2. Das Bild wird clientseitig verkleinert und an `POST /api/customer/vehicles/scan` gesendet.
+3. Der Server nutzt die **bestehende OCR-Logik** (`rolleFahrzeugdaten`, unverändert) und gibt
+   die erkannten Felder zurück (FIN, HSN, TSN, Hersteller, Modell, Erstzulassung, Kraftstoff,
+   Leistung, Hubraum). Unlesbare Werte bleiben leer – es wird nichts geraten; **nichts wird gespeichert**.
+4. Der Kunde prüft/korrigiert die Felder und bestätigt. Erst jetzt speichert
+   `POST /api/customer/vehicles` das Fahrzeug.
+5. Direkt danach wird automatisch `POST /api/chats/start` aufgerufen und der Chat für dieses
+   Fahrzeug geöffnet. Das Bild selbst wird nie gespeichert.
+
+Schlägt der Scan fehl, erscheint eine verständliche Meldung; der Kunde kann erneut fotografieren
+oder die Daten manuell eingeben.
 
 Fehlerfälle werden kundenfreundlich beantwortet (ohne technische Details): Gemini nicht
 erreichbar → „Der Chat ist derzeit nicht verfügbar. Bitte versuche es später erneut.“; Rate Limit

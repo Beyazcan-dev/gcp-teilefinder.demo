@@ -4,8 +4,9 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import OpenAI from 'openai';
-import { authRouter } from './lib/auth.js';
+import { authRouter, authentifiziere, nurApi, istSchemaFehler, datenbankHinweis } from './lib/auth.js';
 import { chatRouter } from './lib/chat.js';
+import { supabaseAdmin, supabaseKonfiguriert, ROLLEN, logAuthErr } from './lib/supabase.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1583,6 +1584,134 @@ app.post('/api/analyse', async (req, res) => {
   } catch (err) {
     logErr(vorgangsId, `POST /api/analyse fehlgeschlagen | dauer=${Date.now() - start}ms code=${err?.code || 'n/a'} grund=${uebersetzeFehler(err)}`);
     res.status(502).json({ fehler: uebersetzeFehler(err), vorgangsId });
+  }
+});
+
+/* ============================================================
+   Kundenportal: Fahrzeugschein-Scan und Fahrzeug speichern
+   – nutzt die bestehende OCR-Logik (rolleFahrzeugdaten) wieder,
+     verändert sie aber nicht.
+   – speichert beim Scan NICHTS; erst die bestätigten Felder
+     werden über POST /api/customer/vehicles gespeichert.
+   ============================================================ */
+
+const NUR_KUNDE = [authentifiziere, nurApi(ROLLEN.CUSTOMER)];
+
+// Textfeld bereinigen und auf eine sinnvolle Länge begrenzen.
+function feldText(v, max) {
+  const t = sicherString(v).trim();
+  return max ? t.slice(0, max) : t;
+}
+
+// Erstzulassung defensiv nach ISO umwandeln; unklare Werte bleiben null (nichts raten).
+function parseErstzulassung(v) {
+  const roh = sicherString(v).trim();
+  if (!roh) return null;
+  let m = roh.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = roh.match(/^(\d{4})-(\d{2})$/);
+  if (m) return `${m[1]}-${m[2]}-01`;
+  m = roh.match(/^(\d{2})\.(\d{4})$/);
+  if (m) return `${m[2]}-${m[1]}-01`;
+  m = roh.match(/^(\d{4})$/);
+  if (m) return `${m[1]}-01-01`;
+  return null;
+}
+
+// Fahrzeugschein scannen: erkannte Fahrzeugdaten zurückgeben, NICHT speichern.
+app.post('/api/customer/vehicles/scan', ...NUR_KUNDE, async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const start = Date.now();
+  const { image, imageMime, hsn, tsn } = req.body || {};
+  logInfo(vorgangsId, `POST /api/customer/vehicles/scan eingegangen | bild=${Boolean(image)} hsn=${Boolean(hsn)} tsn=${Boolean(tsn)}`);
+  try {
+    if (!supabaseKonfiguriert) {
+      return res.status(503).json({ fehler: 'Der Scan ist derzeit nicht verfügbar. Bitte später erneut versuchen.' });
+    }
+    if (!image && !hsn && !tsn) {
+      return res.status(400).json({ fehler: 'Bitte ein Fahrzeugschein-Foto aufnehmen oder hochladen.' });
+    }
+    if (!process.env.NVIDIA_API_KEY) {
+      logErr(vorgangsId, 'Scan abgelehnt | kein API-Schlüssel konfiguriert');
+      return res.status(500).json({ fehler: 'Der Scan ist derzeit nicht möglich. Bitte später erneut versuchen.' });
+    }
+    const daten = await rolleFahrzeugdaten({ image, imageMime, hsn, tsn }, null, vorgangsId);
+    logInfo(vorgangsId, `Scan Ende | dauer=${Date.now() - start}ms fin_lesbar=${daten.fin_lesbar}`);
+    res.json({ ok: true, fahrzeugdaten: daten });
+  } catch (err) {
+    logErr(vorgangsId, `Scan fehlgeschlagen | dauer=${Date.now() - start}ms grund=${uebersetzeFehler(err)}`);
+    res.status(502).json({
+      fehler: 'Die Fahrzeugdaten konnten nicht erkannt werden. Bitte erneut fotografieren oder die Daten manuell eingeben.',
+    });
+  }
+});
+
+// Bestätigtes Fahrzeug für den angemeldeten Kunden speichern.
+app.post('/api/customer/vehicles', ...NUR_KUNDE, async (req, res) => {
+  const vorgangsId = neueVorgangsId();
+  const body = req.body || {};
+  logInfo(vorgangsId, 'POST /api/customer/vehicles eingegangen');
+  try {
+    if (!supabaseKonfiguriert) {
+      return res.status(503).json({ fehler: 'Das Speichern ist derzeit nicht verfügbar. Bitte später erneut versuchen.' });
+    }
+
+    const fahrzeug = {
+      customer_id: req.auth.user.id,
+      fin: feldText(body.fin, 17).toUpperCase(),
+      hsn: feldText(body.hsn, 8).toUpperCase(),
+      tsn: feldText(body.tsn, 12).toUpperCase(),
+      make: feldText(body.make, 80),
+      model: feldText(body.model, 120),
+      first_registration: parseErstzulassung(body.first_registration),
+      fuel_type: feldText(body.fuel_type, 40),
+      engine_power: feldText(body.engine_power, 40),
+      engine_displacement: feldText(body.engine_displacement, 40),
+    };
+
+    // Serverseitige Mindestprüfung: mindestens eine Kennung muss vorliegen.
+    if (!fahrzeug.fin && !fahrzeug.hsn && !fahrzeug.tsn) {
+      return res.status(400).json({ fehler: 'Bitte mindestens die FIN oder HSN/TSN angeben.' });
+    }
+    // FIN-Format nur prüfen, wenn eine FIN vorliegt (keine Zeichen I, O, Q).
+    if (fahrzeug.fin && !/^[A-HJ-NPR-Z0-9]{5,17}$/.test(fahrzeug.fin)) {
+      return res.status(400).json({ fehler: 'Die FIN sieht nicht plausibel aus. Bitte prüfe deine Eingabe.' });
+    }
+
+    // Doppelte FIN beim gleichen Kunden vermeiden: bestehendes Fahrzeug zurückgeben.
+    if (fahrzeug.fin) {
+      const { data: vorhanden, error: dupeFehler } = await supabaseAdmin
+        .from('vehicles')
+        .select('id')
+        .eq('customer_id', req.auth.user.id)
+        .eq('fin', fahrzeug.fin)
+        .maybeSingle();
+      if (dupeFehler) {
+        if (istSchemaFehler(dupeFehler)) return res.status(503).json({ fehler: datenbankHinweis() });
+        return res.status(500).json({ fehler: 'Das Fahrzeug konnte nicht gespeichert werden.' });
+      }
+      if (vorhanden) {
+        logInfo(vorgangsId, 'Speichern übersprungen | FIN bereits vorhanden');
+        return res.json({ ok: true, vorhanden: true, fahrzeug: { id: vorhanden.id } });
+      }
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from('vehicles')
+      .insert(fahrzeug)
+      .select('id, fin, hsn, tsn, make, model, variant, first_registration, fuel_type, engine_power, engine_displacement')
+      .single();
+    if (error) {
+      if (istSchemaFehler(error)) return res.status(503).json({ fehler: datenbankHinweis() });
+      logAuthErr(vorgangsId, `Fahrzeug speichern Fehler: ${String(error.message || 'unbekannt')}`);
+      return res.status(500).json({ fehler: 'Das Fahrzeug konnte nicht gespeichert werden.' });
+    }
+
+    logInfo(vorgangsId, `Fahrzeug gespeichert | id=${data.id}`);
+    res.json({ ok: true, vorhanden: false, fahrzeug: { id: data.id } });
+  } catch (err) {
+    logAuthErr(vorgangsId, `Fahrzeug speichern Fehler: ${String(err?.message || 'unbekannt')}`);
+    res.status(500).json({ fehler: 'Das Fahrzeug konnte nicht gespeichert werden.' });
   }
 });
 

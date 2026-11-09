@@ -110,6 +110,7 @@
 
   var aktuellerChatId = null;
   var sendet = false;
+  var speichert = false;
 
   /* ===== Startbereich: Fahrzeuge ===== */
 
@@ -486,6 +487,210 @@
       });
   }
 
+  /* ===== Fahrzeugschein scannen ===== */
+
+  var scanBildBase64 = '';
+  var scanBildMime = 'image/jpeg';
+
+  function scanFehler(text) {
+    var box = document.getElementById('scanFehler');
+    if (!text) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    box.textContent = text;
+    box.hidden = false;
+  }
+
+  function zeigeScanSchritt(schritt) {
+    document.getElementById('scanSchrittBild').hidden = schritt !== 'bild';
+    document.getElementById('scanSchrittDaten').hidden = schritt !== 'daten';
+  }
+
+  function feldWert(id) {
+    var feld = document.getElementById(id);
+    return feld ? (feld.value || '').trim() : '';
+  }
+
+  function setzeFeld(id, wertigkeit) {
+    var feld = document.getElementById(id);
+    if (feld) feld.value = (wertigkeit === undefined || wertigkeit === null) ? '' : String(wertigkeit);
+  }
+
+  function leereScanFelder() {
+    [
+      'scanFin', 'scanHsn', 'scanTsn', 'scanHersteller', 'scanModell',
+      'scanErstzulassung', 'scanKraftstoff', 'scanLeistung', 'scanHubraum'
+    ].forEach(function (id) { setzeFeld(id, ''); });
+  }
+
+  function setzeScanBild(datenUrl) {
+    scanBildBase64 = String(datenUrl).split(',')[1] || '';
+    scanBildMime = 'image/jpeg';
+    var vorschau = document.getElementById('scanVorschau');
+    vorschau.src = datenUrl;
+    document.getElementById('scanVorschauBox').hidden = false;
+  }
+
+  function verwerfeScanBild() {
+    scanBildBase64 = '';
+    scanBildMime = 'image/jpeg';
+    document.getElementById('scanKamera').value = '';
+    document.getElementById('scanUpload').value = '';
+    document.getElementById('scanVorschau').removeAttribute('src');
+    document.getElementById('scanVorschauBox').hidden = true;
+  }
+
+  function oeffneScan() {
+    scanFehler('');
+    verwerfeScanBild();
+    document.getElementById('scanLaedt').hidden = true;
+    leereScanFelder();
+    zeigeScanSchritt('bild');
+    document.getElementById('scanModal').hidden = false;
+  }
+
+  function schliesseScan() {
+    document.getElementById('scanModal').hidden = true;
+    verwerfeScanBild();
+    scanFehler('');
+  }
+
+  // Bild clientseitig verkleinern (max. 1800 px), damit auch Handyfotos
+  // zuverlässig übertragen werden. Das Bild wird nie gespeichert.
+  function verkleinereBild(datei) {
+    return new Promise(function (aufloesen, ablehnen) {
+      var leser = new FileReader();
+      leser.onerror = function () { ablehnen(new Error('lesen')); };
+      leser.onload = function () {
+        var bild = new Image();
+        bild.onerror = function () { ablehnen(new Error('bild')); };
+        bild.onload = function () {
+          var max = 1800;
+          var b = bild.naturalWidth || 1;
+          var h = bild.naturalHeight || 1;
+          var skala = Math.min(1, max / Math.max(b, h));
+          var zw = document.createElement('canvas');
+          zw.width = Math.max(1, Math.round(b * skala));
+          zw.height = Math.max(1, Math.round(h * skala));
+          zw.getContext('2d').drawImage(bild, 0, 0, zw.width, zw.height);
+          aufloesen(zw.toDataURL('image/jpeg', 0.85));
+        };
+        bild.src = String(leser.result);
+      };
+      leser.readAsDataURL(datei);
+    });
+  }
+
+  function waehleBild(datei) {
+    if (!datei) return;
+    scanFehler('');
+    if (!/^image\//i.test(datei.type || '')) {
+      scanFehler('Bitte wähle eine Bilddatei aus.');
+      return;
+    }
+    verkleinereBild(datei)
+      .then(function (datenUrl) {
+        setzeScanBild(datenUrl);
+        zeigeScanSchritt('bild');
+      })
+      .catch(function () {
+        scanFehler('Das Bild konnte nicht gelesen werden. Bitte wähle ein anderes Bild.');
+      });
+  }
+
+  function fuelleScanFelder(daten) {
+    var d = daten || {};
+    setzeFeld('scanFin', d.fin);
+    setzeFeld('scanHsn', d.hsn);
+    setzeFeld('scanTsn', d.tsn);
+    setzeFeld('scanHersteller', d.hersteller);
+    setzeFeld('scanModell', d.fahrzeugtyp);
+    setzeFeld('scanErstzulassung', d.erstzulassung);
+    setzeFeld('scanKraftstoff', d.kraftstoff);
+    setzeFeld('scanLeistung', d.leistung);
+    setzeFeld('scanHubraum', d.hubraum);
+  }
+
+  function erkenneFahrzeugschein() {
+    if (!scanBildBase64) {
+      scanFehler('Bitte zuerst ein Bild auswählen.');
+      return;
+    }
+    scanFehler('');
+    var laedt = document.getElementById('scanLaedt');
+    var knopf = document.getElementById('scanErkennenBtn');
+    laedt.hidden = false;
+    knopf.disabled = true;
+
+    holeJson('/api/customer/vehicles/scan', {
+      method: 'POST',
+      body: { image: scanBildBase64, imageMime: scanBildMime }
+    })
+      .then(function (r) {
+        var json = r.json || {};
+        if (r.status === 200 && json.fahrzeugdaten) {
+          fuelleScanFelder(json.fahrzeugdaten);
+          zeigeScanSchritt('daten');
+          return;
+        }
+        scanFehler(json.fehler || 'Die Fahrzeugdaten konnten nicht erkannt werden. Bitte erneut fotografieren oder manuell eingeben.');
+      })
+      .catch(function () {
+        scanFehler('Die Fahrzeugdaten konnten nicht erkannt werden. Bitte erneut versuchen oder manuell eingeben.');
+      })
+      .then(function () {
+        laedt.hidden = true;
+        knopf.disabled = false;
+      });
+  }
+
+  function speichereFahrzeug() {
+    if (speichert) return;
+    scanFehler('');
+    var daten = {
+      fin: feldWert('scanFin'),
+      hsn: feldWert('scanHsn'),
+      tsn: feldWert('scanTsn'),
+      make: feldWert('scanHersteller'),
+      model: feldWert('scanModell'),
+      first_registration: feldWert('scanErstzulassung'),
+      fuel_type: feldWert('scanKraftstoff'),
+      engine_power: feldWert('scanLeistung'),
+      engine_displacement: feldWert('scanHubraum')
+    };
+    if (!daten.fin && !daten.hsn && !daten.tsn) {
+      scanFehler('Bitte mindestens die FIN oder HSN/TSN angeben.');
+      return;
+    }
+
+    var knopf = document.getElementById('scanSpeichern');
+    speichert = true;
+    knopf.disabled = true;
+
+    holeJson('/api/customer/vehicles', { method: 'POST', body: daten })
+      .then(function (r) {
+        var json = r.json || {};
+        if (r.status === 200 && json.fahrzeug && json.fahrzeug.id) {
+          var fahrzeugId = json.fahrzeug.id;
+          schliesseScan();
+          ladeFahrzeuge();
+          ladeUebersicht();
+          // Direkt danach automatisch einen neuen Chat für dieses Fahrzeug öffnen.
+          return starteChat(fahrzeugId, null);
+        }
+        scanFehler(json.fehler || 'Das Fahrzeug konnte nicht gespeichert werden.');
+      })
+      .catch(function () {
+        scanFehler('Das Fahrzeug konnte nicht gespeichert werden. Bitte versuche es später erneut.');
+      })
+      .then(function () {
+        speichert = false;
+        knopf.disabled = false;
+      });
+  }
+
   /* ===== Übersicht / Abmelden ===== */
 
   function ladeUebersicht() {
@@ -510,10 +715,40 @@
   /* ===== Start ===== */
 
   function starte() {
-    document.getElementById('scanBtn').addEventListener('click', function () {
-      var hinweis = document.getElementById('scanHinweis');
-      hinweis.textContent = 'Fahrzeugschein-Scan folgt in einem späteren Schritt. Bitte wähle vorerst ein Fahrzeug aus.';
-      hinweis.hidden = false;
+    document.getElementById('scanBtn').addEventListener('click', oeffneScan);
+    document.getElementById('scanSchliessen').addEventListener('click', schliesseScan);
+    document.getElementById('scanKameraBtn').addEventListener('click', function () {
+      document.getElementById('scanKamera').click();
+    });
+    document.getElementById('scanUploadBtn').addEventListener('click', function () {
+      document.getElementById('scanUpload').click();
+    });
+    document.getElementById('scanKamera').addEventListener('change', function () {
+      waehleBild(this.files && this.files[0]);
+    });
+    document.getElementById('scanUpload').addEventListener('change', function () {
+      waehleBild(this.files && this.files[0]);
+    });
+    document.getElementById('scanErkennenBtn').addEventListener('click', erkenneFahrzeugschein);
+    document.getElementById('scanVerwerfenBtn').addEventListener('click', function () {
+      verwerfeScanBild();
+      scanFehler('');
+    });
+    document.getElementById('scanManuellBtn').addEventListener('click', function () {
+      scanFehler('');
+      leereScanFelder();
+      zeigeScanSchritt('daten');
+    });
+    document.getElementById('scanZurueck').addEventListener('click', function () {
+      scanFehler('');
+      zeigeScanSchritt('bild');
+    });
+    document.getElementById('scanSpeichern').addEventListener('click', speichereFahrzeug);
+    document.getElementById('scanModal').addEventListener('click', function (e) {
+      if (e.target === this) schliesseScan();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !document.getElementById('scanModal').hidden) schliesseScan();
     });
 
     document.getElementById('logoutBtn').addEventListener('click', abmelden);
