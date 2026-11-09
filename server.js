@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import OpenAI from 'openai';
 import { authRouter } from './lib/auth.js';
+import { chatRouter } from './lib/chat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,6 +28,10 @@ app.use(express.static(path.join(__dirname, 'public'), { index: false }));
 // liegen bewusst außerhalb von /public und werden ausschließlich nach
 // serverseitiger Berechtigungsprüfung ausgeliefert.
 app.use(authRouter);
+
+// KI-Chat (Kunden) und Anfragen-Dashboard (Mitarbeiter). Nutzt Gemini
+// ausschließlich serverseitig; OCR/NVIDIA/Katalog bleiben unberührt.
+app.use(chatRouter);
 
 /* ============================================================
    Konfiguration (ausschließlich serverseitig)

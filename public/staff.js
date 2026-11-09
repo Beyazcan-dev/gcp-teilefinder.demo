@@ -128,14 +128,45 @@
     return karte;
   }
 
+  var POSITION_LABELS = { vorne: 'Vorne', hinten: 'Hinten', unbekannt: 'Unbekannt' };
+  var SEITE_LABELS = { links: 'Links', rechts: 'Rechts', beidseitig: 'Beidseitig', unbekannt: 'Unbekannt' };
+
+  function teilewunsch(a) {
+    var teile = [];
+    if (a.category) teile.push(a.category);
+    if (a.position) teile.push('Position: ' + (POSITION_LABELS[a.position] || a.position));
+    if (a.side) teile.push('Seite: ' + (SEITE_LABELS[a.side] || a.side));
+    return teile.join(' · ');
+  }
+
+  // Anfragekarte – unterstützt sowohl die Dashboard-Liste (/api/staff/requests)
+  // als auch die kürzere Form im Kundendetail (Titel + Status + Daten).
   function anfrageKarte(a) {
-    var karte = erzeuge('article', 'item-karte');
+    var karte = erzeuge('article', 'item-karte' + (a.neu ? ' item-karte--neu' : ''));
     var kopf = erzeuge('div', 'item-kopf');
-    kopf.appendChild(erzeuge('span', 'item-titel', a.title || 'Ohne Titel'));
+    kopf.appendChild(erzeuge('span', 'item-titel', a.fahrzeugTitel || a.title || 'Teileanfrage'));
     kopf.appendChild(statusBadge(a.status));
+    if (a.neu) kopf.appendChild(erzeuge('span', 'status-badge status-neu', 'Neu'));
     karte.appendChild(kopf);
-    karte.appendChild(zeile('Erstellt', formatiereDatum(a.created_at)));
-    if (a.updated_at) karte.appendChild(zeile('Aktualisiert', formatiereDatum(a.updated_at)));
+
+    if (a.kundeName) karte.appendChild(zeile('Kunde', a.kundeName));
+    var wunsch = teilewunsch(a);
+    if (wunsch) karte.appendChild(zeile('Teilewunsch', wunsch));
+    if (a.quantity) karte.appendChild(zeile('Menge', String(a.quantity)));
+    if (a.customerNote) karte.appendChild(zeile('Kundenkommentar', a.customerNote));
+    if (a.fin) karte.appendChild(zeile('FIN', a.fin, true));
+    if (a.hsn || a.tsn) karte.appendChild(zeile('HSN / TSN', [a.hsn, a.tsn].filter(Boolean).join(' / '), true));
+    karte.appendChild(zeile('Erstellt', formatiereDatum(a.erstellt || a.created_at)));
+    if (a.aktualisiert || a.updated_at) {
+      karte.appendChild(zeile('Letzte Aktivität', formatiereDatum(a.aktualisiert || a.updated_at)));
+    }
+
+    if (a.chatSessionId) {
+      var knopf = erzeuge('button', 'btn btn-ghost', 'Anfrage öffnen');
+      knopf.type = 'button';
+      knopf.addEventListener('click', function () { oeffneAnfrage(a.id); });
+      karte.appendChild(knopf);
+    }
     return karte;
   }
 
@@ -176,36 +207,146 @@
 
   function chatKarte(c) {
     var karte = erzeuge('div', 'item-karte');
-    karte.appendChild(erzeuge('p', 'text-block', (c && c.text) ? c.text : ''));
+    var kopf = erzeuge('div', 'item-kopf');
+    kopf.appendChild(erzeuge('span', 'item-titel', (c && c.title) ? c.title : 'Chat'));
+    if (c && c.status) kopf.appendChild(statusBadge(c.status));
+    karte.appendChild(kopf);
+    if (c && c.updated_at) karte.appendChild(zeile('Letzte Aktivität', formatiereDatum(c.updated_at)));
     return karte;
   }
 
-  // Deaktivierter Platzhalter für die spätere Statusänderung.
-  function statusPlatzhalter() {
-    var box = erzeuge('div', 'detail-notiz');
-    var label = erzeuge('label', 'detail-notiz-label', 'Status ändern');
-    label.setAttribute('for', 'statusPlatzhalterSelect');
+  /* ===== Anfrage-Detail (Chatverlauf und Status) ===== */
 
-    var select = document.createElement('select');
-    select.id = 'statusPlatzhalterSelect';
-    select.className = 'status-select';
-    select.disabled = true;
+  var aktuellerAnfrageId = null;
+
+  function oeffneAnfrage(id) {
+    aktuellerAnfrageId = id;
+    var detail = document.getElementById('anfrageDetail');
+    detail.hidden = false;
+    ladeAnfrageDetail(id).then(function () {
+      if (typeof detail.scrollIntoView === 'function') {
+        detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  }
+
+  function ladeAnfrageDetail(id) {
+    var fehlerBox = document.getElementById('anfrageDetailFehler');
+    fehlerBox.hidden = true;
+    fehlerBox.textContent = '';
+    return holeJson('/api/staff/requests/' + encodeURIComponent(id))
+      .then(function (r) {
+        var json = r.json || {};
+        if (r.status !== 200 || !json.anfrage) {
+          fehlerBox.textContent = json.fehler || 'Anfrage konnte nicht geladen werden.';
+          fehlerBox.hidden = false;
+          return;
+        }
+        zeichneAnfrageDetail(json);
+      })
+      .catch(function () {
+        fehlerBox.textContent = 'Anfrage konnte nicht geladen werden.';
+        fehlerBox.hidden = false;
+      });
+  }
+
+  function setzeDetail(id, wert) {
+    var knoten = document.getElementById(id);
+    if (knoten) knoten.textContent = (wert === undefined || wert === null || wert === '') ? '–' : wert;
+  }
+
+  function zeichneAnfrageDetail(json) {
+    var a = json.anfrage || {};
+    var fzg = json.fahrzeug || {};
+
+    setzeDetail('anfrageTitel', json.titel || a.category || 'Teileanfrage');
+    setzeDetail('anfrageKunde', json.kunde ? json.kunde.name : 'Unbekannt');
+    setzeDetail('anfrageFahrzeug', json.titel || [fzg.make, fzg.model, fzg.variant].filter(Boolean).join(' '));
+    setzeDetail('anfrageFin', fzg.fin);
+    setzeDetail('anfrageHsnTsn', [fzg.hsn, fzg.tsn].filter(Boolean).join(' / '));
+    setzeDetail('anfrageTeil', teilewunsch(a));
+    setzeDetail('anfrageMenge', a.quantity ? String(a.quantity) : '1');
+    setzeDetail('anfrageKommentar', a.customerNote);
+    setzeDetail('anfrageErstellt', formatiereDatum(a.erstellt));
+    setzeDetail('anfrageAktualisiert', formatiereDatum(a.aktualisiert));
+
+    // Statusanzeige als Badge.
+    var statusWert = document.getElementById('anfrageStatusWert');
+    leereKnoten(statusWert);
+    statusWert.appendChild(statusBadge(a.status));
+
+    // Statusauswahl auf den aktuellen Wert setzen.
+    var select = document.getElementById('anfrageStatusSelect');
+    select.value = a.status || 'neu';
+
+    // Chatverlauf.
+    var verlauf = document.getElementById('anfrageVerlauf');
+    var leer = document.getElementById('anfrageVerlaufLeer');
+    leereKnoten(verlauf);
+    var nachrichten = Array.isArray(json.nachrichten) ? json.nachrichten : [];
+    if (nachrichten.length === 0) {
+      leer.hidden = false;
+      return;
+    }
+    leer.hidden = true;
+    for (var i = 0; i < nachrichten.length; i++) {
+      verlauf.appendChild(nachrichtBlase(nachrichten[i]));
+    }
+    verlauf.scrollTop = verlauf.scrollHeight;
+  }
+
+  function nachrichtBlase(m) {
+    var istKi = m.rolle === 'assistant';
+    var istSystem = m.rolle === 'system';
+    var klassen = istSystem
+      ? 'chat-blase chat-blase--system'
+      : (istKi ? 'chat-blase chat-blase--ki' : 'chat-blase chat-blase--kunde');
+    var blase = erzeuge('div', klassen);
+    blase.appendChild(erzeuge('span', 'chat-blase-rolle', istSystem ? 'Hinweis' : (istKi ? 'KI' : 'Kunde')));
+    blase.appendChild(erzeuge('p', 'chat-blase-text', m.text || ''));
+    if (m.zeit) blase.appendChild(erzeuge('span', 'chat-blase-zeit', formatiereDatum(m.zeit)));
+    return blase;
+  }
+
+  function fuellStatusSelect() {
+    var select = document.getElementById('anfrageStatusSelect');
+    if (!select || select.options.length) return;
     for (var i = 0; i < STATUS_REIHENFOLGE.length; i++) {
       var opt = document.createElement('option');
       opt.value = STATUS_REIHENFOLGE[i];
       opt.textContent = STATUS_LABELS[STATUS_REIHENFOLGE[i]];
       select.appendChild(opt);
     }
+  }
 
-    var button = erzeuge('button', 'btn btn-ghost', 'Status ändern (folgt später)');
-    button.type = 'button';
-    button.disabled = true;
+  function speichereStatus() {
+    if (!aktuellerAnfrageId) return;
+    var select = document.getElementById('anfrageStatusSelect');
+    var knopf = document.getElementById('anfrageStatusSpeichern');
+    var hinweis = document.getElementById('anfrageStatusHinweis');
+    hinweis.hidden = true;
+    hinweis.textContent = '';
+    knopf.disabled = true;
 
-    box.appendChild(label);
-    box.appendChild(select);
-    box.appendChild(button);
-    box.appendChild(erzeuge('p', 'muted', 'Statusänderung folgt in einem späteren Schritt.'));
-    return box;
+    holeJson('/api/staff/requests/' + encodeURIComponent(aktuellerAnfrageId) + '/status', {
+      method: 'PATCH',
+      body: { status: select.value }
+    })
+      .then(function (r) {
+        var json = r.json || {};
+        if (r.status === 200 && json.ok) {
+          return ladeAnfrageDetail(aktuellerAnfrageId).then(function () { return ladeChats(); });
+        }
+        hinweis.textContent = json.fehler || 'Status konnte nicht geändert werden.';
+        hinweis.hidden = false;
+      })
+      .catch(function () {
+        hinweis.textContent = 'Status konnte nicht geändert werden.';
+        hinweis.hidden = false;
+      })
+      .then(function () {
+        knopf.disabled = false;
+      });
   }
 
   /* ===== Bereiche / Reiter ===== */
@@ -274,17 +415,34 @@
       });
   }
 
+  function aktualisiereReiterZaehler(anzahl) {
+    var btn = document.querySelector('.tab-btn[data-tab="chats"]');
+    if (!btn) return;
+    var badge = btn.querySelector('.tab-badge');
+    if (anzahl > 0) {
+      if (!badge) {
+        badge = erzeuge('span', 'tab-badge');
+        btn.appendChild(badge);
+      }
+      badge.textContent = String(anzahl);
+    } else if (badge) {
+      badge.parentNode.removeChild(badge);
+    }
+  }
+
   function ladeChats() {
     var liste = document.getElementById('chatsListe');
     var leer = document.getElementById('chatsLeer');
+    var neuBox = document.getElementById('chatsNeu');
     return holeJson('/api/staff/requests')
       .then(function (r) {
-        var anfragen = (r.json && r.json.anfragen) || [];
+        var json = r.json || {};
+        var anfragen = Array.isArray(json.anfragen) ? json.anfragen : [];
         leereKnoten(liste);
-        if (!Array.isArray(anfragen) || anfragen.length === 0) {
-          leer.textContent = (r.status === 503 && r.json.fehler)
-            ? r.json.fehler
-            : 'Noch keine Chats oder Anfragen vorhanden.';
+        if (anfragen.length === 0) {
+          leer.textContent = (r.status === 503 && json.fehler)
+            ? json.fehler
+            : 'Noch keine übergebenen Anfragen vorhanden.';
           leer.hidden = false;
         } else {
           leer.hidden = true;
@@ -292,16 +450,38 @@
             liste.appendChild(anfrageKarte(anfragen[i]));
           }
         }
-        // Platzhalter für die (noch nicht aktive) Statusänderung.
-        if (!document.getElementById('statusPlatzhalterSelect')) {
-          liste.appendChild(statusPlatzhalter());
+
+        var neue = (typeof json.neue === 'number')
+          ? json.neue
+          : anfragen.filter(function (a) { return a.neu; }).length;
+        if (neue > 0) {
+          neuBox.textContent = (neue === 1)
+            ? '1 neue Anfrage wartet auf Bearbeitung.'
+            : neue + ' neue Anfragen warten auf Bearbeitung.';
+          neuBox.hidden = false;
+        } else {
+          neuBox.textContent = '';
+          neuBox.hidden = true;
         }
+        aktualisiereReiterZaehler(neue);
       })
       .catch(function () {
         leereKnoten(liste);
-        leer.textContent = 'Chats und Anfragen konnten nicht geladen werden.';
+        leer.textContent = 'Anfragen konnten nicht geladen werden.';
         leer.hidden = false;
       });
+  }
+
+  var chatPollTimer = null;
+
+  // Leichtes Polling (kein Realtime): hält Liste und Neu-Zähler aktuell.
+  function starteChatPolling() {
+    if (chatPollTimer) return;
+    chatPollTimer = setInterval(function () {
+      if (document.hidden) return;
+      ladeChats();
+      ladeKennzahlen();
+    }, 30000);
   }
 
   function ladeKunden(suche) {
@@ -532,6 +712,14 @@
       speichereNotiz();
     });
 
+    // Anfrage-Detail: schließen und Status ändern.
+    fuellStatusSelect();
+    document.getElementById('anfrageDetailZurueck').addEventListener('click', function () {
+      document.getElementById('anfrageDetail').hidden = true;
+      aktuellerAnfrageId = null;
+    });
+    document.getElementById('anfrageStatusSpeichern').addEventListener('click', speichereStatus);
+
     // Abmelden.
     document.getElementById('logoutBtn').addEventListener('click', abmelden);
 
@@ -552,6 +740,9 @@
           : (json.name || json.email || 'Mitarbeiter');
         document.getElementById('staffName').textContent = anzeige;
         aktiviereBereich('uebersicht');
+        // Neue-Anfragen-Zähler sofort füllen und aktuell halten.
+        ladeChats();
+        starteChatPolling();
       })
       .catch(function () {
         window.location.assign('/login');

@@ -46,32 +46,69 @@
       </div>
     </header>
 
-    <section class="panel portal-panel" aria-labelledby="willkommenTitel">
-      <h2 id="willkommenTitel" class="portal-titel">Willkommen</h2>
-      <p id="kundeNameGross" class="portal-name">…</p>
-      <p id="kundeMail" class="portal-mail">…</p>
-    </section>
+    <!-- ===== Startbereich: Fahrzeug wählen, Chats starten, letzte Chats ===== -->
+    <div id="bereichStart">
+      <section class="panel portal-panel" aria-labelledby="willkommenTitel">
+        <h2 id="willkommenTitel" class="portal-titel">Willkommen</h2>
+        <p id="kundeNameGross" class="portal-name">…</p>
+        <p id="kundeMail" class="portal-mail">…</p>
+      </section>
 
-    <section class="panel portal-panel" aria-labelledby="scanTitel">
-      <h2 id="scanTitel" class="portal-titel">Fahrzeugschein scannen</h2>
-      <div class="portal-scan">
-        <button id="scanBtn" class="btn btn-primary btn-large" type="button">Fahrzeugschein scannen</button>
-        <p id="scanHinweis" class="hinweis-box" role="status" hidden></p>
-      </div>
-    </section>
+      <section class="panel portal-panel" aria-labelledby="anfrageTitel">
+        <h2 id="anfrageTitel" class="portal-titel">Teileanfrage starten</h2>
+        <p class="portal-leer">Wähle ein Fahrzeug aus und beschreibe im Chat, welches Teil du benötigst.</p>
+        <div id="fahrzeugAuswahl" class="karten-liste"></div>
+        <p id="fahrzeugLeer" class="leer-hinweis" hidden>
+          Es ist noch kein Fahrzeug hinterlegt. Bitte zuerst den Fahrzeugschein scannen (folgt) oder den Support kontaktieren.
+        </p>
+        <p id="anfrageFehler" class="auth-fehler" role="alert" hidden></p>
+        <div class="portal-scan">
+          <button id="scanBtn" class="btn btn-ghost btn-large" type="button">Fahrzeugschein scannen</button>
+          <p id="scanHinweis" class="hinweis-box" role="status" hidden></p>
+        </div>
+      </section>
 
-    <section class="panel portal-panel" aria-label="Eigene Übersicht">
-      <div class="portal-zaehler">
-        <div class="portal-zaehler-item">
-          <span class="portal-zaehler-value" id="portalFahrzeuge">0</span>
-          <span class="portal-zaehler-label">Fahrzeuge</span>
+      <section class="panel portal-panel" aria-labelledby="chatsTitel">
+        <h2 id="chatsTitel" class="portal-titel">Letzte Chats</h2>
+        <div id="chatsListe" class="karten-liste"></div>
+        <p id="chatsLeer" class="leer-hinweis">Noch keine Chats vorhanden.</p>
+      </section>
+
+      <section class="panel portal-panel" aria-label="Eigene Übersicht">
+        <div class="portal-zaehler">
+          <div class="portal-zaehler-item">
+            <span class="portal-zaehler-value" id="portalFahrzeuge">0</span>
+            <span class="portal-zaehler-label">Fahrzeuge</span>
+          </div>
+          <div class="portal-zaehler-item">
+            <span class="portal-zaehler-value" id="portalAnfragen">0</span>
+            <span class="portal-zaehler-label">Übergebene Anfragen</span>
+          </div>
         </div>
-        <div class="portal-zaehler-item">
-          <span class="portal-zaehler-value" id="portalAnfragen">0</span>
-          <span class="portal-zaehler-label">Anfragen</span>
-        </div>
-      </div>
-      <p class="portal-leer">Diese Übersicht ist noch leer. Einträge erscheinen, sobald Fahrzeuge oder Anfragen vorhanden sind.</p>
+      </section>
+    </div>
+
+    <!-- ===== Chat-Ansicht ===== -->
+    <section id="bereichChat" class="panel portal-panel" aria-labelledby="chatTitel" hidden>
+      <button id="chatZurueck" class="btn btn-ghost" type="button">Zurück zur Übersicht</button>
+      <h2 id="chatTitel" class="portal-titel">Chat</h2>
+      <div id="chatFahrzeug" class="chat-kontext" hidden></div>
+      <p id="chatStatusHinweis" class="hinweis-box" role="status" hidden></p>
+
+      <div id="chatVerlauf" class="chat-verlauf" aria-live="polite"></div>
+
+      <p id="chatLaedt" class="chat-laedt" role="status" hidden>Die KI antwortet …</p>
+      <p id="chatFehler" class="auth-fehler" role="alert" hidden></p>
+
+      <div id="chatZusammenfassung" class="chat-zusammenfassung" hidden></div>
+
+      <form id="chatForm" class="chat-eingabe">
+        <label class="detail-notiz-label" for="chatInput">Deine Nachricht</label>
+        <textarea id="chatInput" rows="2" placeholder="Zum Beispiel: Bremse vorne"></textarea>
+        <button id="chatSenden" class="btn btn-primary" type="submit">Senden</button>
+      </form>
+
+      <p id="chatReadonly" class="hinweis-box" hidden></p>
     </section>
 
     <footer class="app-footer">Made by Beyaz Can Tilki</footer>

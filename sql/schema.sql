@@ -444,3 +444,199 @@ create policy "notes_all_staff" on public.customer_notes
   for all to authenticated
   using (public.ist_staff())
   with check (public.ist_staff() and author_id = auth.uid());
+
+-- ===========================================================================
+-- KI-CHAT (Schritt 1)
+--
+-- Die bestehenden Tabellen requests, messages und request_events bleiben
+-- UNVERÄNDERT. Hier entstehen drei zusätzliche Tabellen für den KI-Chat:
+--   chat_sessions  – ein Chat/eine Anfrage eines Kunden zu einem Fahrzeug
+--   chat_messages  – Nachrichtenverlauf innerhalb einer Session
+--   part_requests  – strukturierte Teileanfrage (Verknüpfung über chat_session_id)
+--
+-- Statuswerte sind bewusst identisch zu public.requests
+-- (neu, in_bearbeitung, wartet_auf_kunde, abgeschlossen, abgebrochen), damit
+-- Statuslogik, Statusschutz und die bestehende Dashboard-Anzeige einheitlich
+-- bleiben. Der von der KI gelieferte Tri-State (ready_for_review / need_more_info
+-- / unclear) wird in part_requests.details (JSONB) gespeichert und auf den
+-- Workflow-Status abgebildet.
+-- ===========================================================================
+
+-- ---------------------------------------------------------------------------
+-- 16) chat_sessions – Chat-Session (Kunde + Fahrzeug), optionalem Mitarbeiter
+-- ---------------------------------------------------------------------------
+create table if not exists public.chat_sessions (
+  id          uuid primary key default gen_random_uuid(),
+  customer_id uuid not null references public.profiles(id) on delete cascade,
+  vehicle_id  uuid references public.vehicles(id) on delete set null,
+  staff_id    uuid references public.profiles(id) on delete set null,
+  title       text not null default '',
+  status      text not null default 'neu'
+              check (status in ('neu','in_bearbeitung','wartet_auf_kunde','abgeschlossen','abgebrochen')),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+create index if not exists chat_sessions_customer_idx on public.chat_sessions (customer_id, updated_at desc);
+create index if not exists chat_sessions_staff_idx    on public.chat_sessions (staff_id);
+create index if not exists chat_sessions_status_idx   on public.chat_sessions (status);
+create index if not exists chat_sessions_vehicle_idx  on public.chat_sessions (vehicle_id);
+
+-- ---------------------------------------------------------------------------
+-- 17) chat_messages – Nachrichtenverlauf (Kunde, Assistent, Mitarbeiter, System)
+-- ---------------------------------------------------------------------------
+create table if not exists public.chat_messages (
+  id              uuid primary key default gen_random_uuid(),
+  chat_session_id uuid not null references public.chat_sessions(id) on delete cascade,
+  sender_role     text not null check (sender_role in ('customer','assistant','staff','system')),
+  sender_id       uuid references public.profiles(id) on delete set null,
+  content         text not null default '',
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists chat_messages_session_idx on public.chat_messages (chat_session_id, created_at);
+
+-- ---------------------------------------------------------------------------
+-- 18) part_requests – strukturierte Teileanfrage, verknüpft mit der Session
+--     details:      validierte KI-Ausgabe (vehicle/part/status/missingInfo)
+--     source_result: Rechercheergebnis – in dieser Version leer bzw.
+--                    "manuelle Recherche erforderlich" (keine Auto-Recherche)
+-- ---------------------------------------------------------------------------
+create table if not exists public.part_requests (
+  id              uuid primary key default gen_random_uuid(),
+  chat_session_id uuid not null references public.chat_sessions(id) on delete cascade,
+  customer_id     uuid not null references public.profiles(id) on delete cascade,
+  vehicle_id      uuid references public.vehicles(id) on delete set null,
+  staff_id        uuid references public.profiles(id) on delete set null,
+  category        text,
+  position        text,
+  side            text,
+  quantity        integer,
+  customer_note   text,
+  status          text not null default 'neu'
+                  check (status in ('neu','in_bearbeitung','wartet_auf_kunde','abgeschlossen','abgebrochen')),
+  details         jsonb not null default '{}'::jsonb,
+  source_result   jsonb not null default '{}'::jsonb,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+
+create index if not exists part_requests_session_idx  on public.part_requests (chat_session_id);
+create index if not exists part_requests_customer_idx on public.part_requests (customer_id, created_at desc);
+create index if not exists part_requests_staff_idx    on public.part_requests (staff_id);
+create index if not exists part_requests_status_idx   on public.part_requests (status);
+create index if not exists part_requests_vehicle_idx  on public.part_requests (vehicle_id);
+
+-- ---------------------------------------------------------------------------
+-- 19) Trigger: updated_at automatisch pflegen + Statusschutz
+--     (es werden die vorhandenen Funktionen set_updated_at und
+--      schuetze_statuswechsel wiederverwendet – Kunden dürfen den Status bzw.
+--      die Mitarbeiter-Zuordnung nicht selbst ändern)
+-- ---------------------------------------------------------------------------
+drop trigger if exists trg_chat_sessions_updated on public.chat_sessions;
+create trigger trg_chat_sessions_updated
+  before update on public.chat_sessions
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_chat_sessions_status on public.chat_sessions;
+create trigger trg_chat_sessions_status
+  before update on public.chat_sessions
+  for each row execute function public.schuetze_statuswechsel();
+
+drop trigger if exists trg_part_requests_updated on public.part_requests;
+create trigger trg_part_requests_updated
+  before update on public.part_requests
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_part_requests_status on public.part_requests;
+create trigger trg_part_requests_status
+  before update on public.part_requests
+  for each row execute function public.schuetze_statuswechsel();
+
+-- ---------------------------------------------------------------------------
+-- 20) Row Level Security aktivieren
+-- ---------------------------------------------------------------------------
+alter table public.chat_sessions  enable row level security;
+alter table public.chat_messages  enable row level security;
+alter table public.part_requests  enable row level security;
+
+-- ---------------------------------------------------------------------------
+-- 21) Policies: chat_sessions
+--     Kunden nur ihre eigenen Sessions; Mitarbeiter alle.
+-- ---------------------------------------------------------------------------
+drop policy if exists "chat_sessions_select_own_or_staff" on public.chat_sessions;
+create policy "chat_sessions_select_own_or_staff" on public.chat_sessions
+  for select to authenticated
+  using (customer_id = auth.uid() or public.ist_staff());
+
+drop policy if exists "chat_sessions_insert_own_or_staff" on public.chat_sessions;
+create policy "chat_sessions_insert_own_or_staff" on public.chat_sessions
+  for insert to authenticated
+  with check (customer_id = auth.uid() or public.ist_staff());
+
+drop policy if exists "chat_sessions_update_own_or_staff" on public.chat_sessions;
+create policy "chat_sessions_update_own_or_staff" on public.chat_sessions
+  for update to authenticated
+  using (customer_id = auth.uid() or public.ist_staff())
+  with check (customer_id = auth.uid() or public.ist_staff());
+
+drop policy if exists "chat_sessions_delete_staff" on public.chat_sessions;
+create policy "chat_sessions_delete_staff" on public.chat_sessions
+  for delete to authenticated
+  using (public.ist_staff());
+
+-- ---------------------------------------------------------------------------
+-- 22) Policies: chat_messages
+--     Kunden lesen nur Nachrichten ihrer eigenen Sessions; Mitarbeiter alle.
+--     Schreiben darf nur, wer als Absender hinterlegt ist (sender_id).
+-- ---------------------------------------------------------------------------
+drop policy if exists "chat_messages_select_own_or_staff" on public.chat_messages;
+create policy "chat_messages_select_own_or_staff" on public.chat_messages
+  for select to authenticated
+  using (
+    public.ist_staff()
+    or exists (
+      select 1 from public.chat_sessions s
+      where s.id = chat_messages.chat_session_id and s.customer_id = auth.uid()
+    )
+  );
+
+drop policy if exists "chat_messages_insert_own_or_staff" on public.chat_messages;
+create policy "chat_messages_insert_own_or_staff" on public.chat_messages
+  for insert to authenticated
+  with check (
+    sender_id = auth.uid()
+    and (
+      public.ist_staff()
+      or exists (
+        select 1 from public.chat_sessions s
+        where s.id = chat_messages.chat_session_id and s.customer_id = auth.uid()
+      )
+    )
+  );
+
+-- ---------------------------------------------------------------------------
+-- 23) Policies: part_requests
+--     Kunden nur ihre eigenen Anfragen; Mitarbeiter alle.
+--     Den Statuswechsel blockiert zusätzlich der Trigger (nur Mitarbeiter).
+-- ---------------------------------------------------------------------------
+drop policy if exists "part_requests_select_own_or_staff" on public.part_requests;
+create policy "part_requests_select_own_or_staff" on public.part_requests
+  for select to authenticated
+  using (customer_id = auth.uid() or public.ist_staff());
+
+drop policy if exists "part_requests_insert_own_or_staff" on public.part_requests;
+create policy "part_requests_insert_own_or_staff" on public.part_requests
+  for insert to authenticated
+  with check (customer_id = auth.uid() or public.ist_staff());
+
+drop policy if exists "part_requests_update_own_or_staff" on public.part_requests;
+create policy "part_requests_update_own_or_staff" on public.part_requests
+  for update to authenticated
+  using (customer_id = auth.uid() or public.ist_staff())
+  with check (customer_id = auth.uid() or public.ist_staff());
+
+drop policy if exists "part_requests_delete_staff" on public.part_requests;
+create policy "part_requests_delete_staff" on public.part_requests
+  for delete to authenticated
+  using (public.ist_staff());

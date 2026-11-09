@@ -56,6 +56,9 @@ AUTOPARTS_TEST_PASS=
 SUPABASE_URL=
 SUPABASE_ANON_KEY=
 SUPABASE_SERVICE_ROLE_KEY=
+
+# KI-Chat (Gemini) – serverseitiger Teileanfrage-Assistent. Nur Platzhalter, echter Schlüssel nur in .env.
+GEMINI_API_KEY=dein_gemini_api_key_hier
 ```
 
 ## Start
@@ -74,14 +77,14 @@ Die App läuft unter **http://localhost:3000**.
 
 ## Anmeldung, Rollen und Bereiche (Supabase)
 
-Zusätzlich zum öffentlichen Teilefinder gibt es drei neue Seiten:
+Es gibt folgende Seiten:
 
 | Route | Zugriff | Zweck |
 | --- | --- | --- |
 | `/` | öffentlich | Weiterleitung nach Anmeldung: nicht angemeldet → `/login`, `staff` → `/staff`, `customer` → `/customer` |
 | `/login` | öffentlich | Anmeldung mit E-Mail und Passwort |
 | `/staff` | nur `staff` | Mitarbeiter-Dashboard (Übersicht, Chats/Anfragen, Kunden, Fahrzeuge, Historie) |
-| `/customer` | nur `customer` | Kundenportal (Platzhalter: „Fahrzeugschein scannen“) |
+| `/customer` | nur `customer` | Kundenportal mit KI-Teileanfrage-Chat (Fahrzeug wählen, Chat, „Letzte Chats“) |
 
 > Die frühere öffentliche Startseite (`public/index.html`) ist nicht mehr erreichbar. `/` und
 > `/index.html` leiten gemäß der Rollenlogik weiter; ohne Anmeldung landet man immer auf `/login`.
@@ -98,6 +101,10 @@ Das Skript legt die Tabellen `requests`, `messages`, `request_events`, `vehicles
 `customer_notes` an, ergänzt Indizes, Trigger (u. a. Historie und Statusschutz) und aktiviert
 Row Level Security mit passenden Policies. Es ist mehrfach ausführbar. Vorausgesetzt wird die
 bereits vorhandene Tabelle `public.profiles` (siehe unten) mit den Rollen `staff` und `customer`.
+
+Der Abschnitt **„KI-CHAT“** ergänzt die Tabellen `chat_sessions`, `chat_messages` und
+`part_requests` (inkl. RLS-Policies und Statusschutz-Trigger) für den Teileanfrage-Chat. Die
+bestehenden Tabellen `requests`, `messages`, `request_events` und `vehicles` bleiben unverändert.
 
 ### Login- und Rollen-Flow
 
@@ -119,14 +126,15 @@ im Supabase-Dashboard oder serverseitig angelegt. Für jeden Nutzer existiert ei
 
 ### Testanleitung
 
-Voraussetzung: `SUPABASE_URL`, `SUPABASE_ANON_KEY` und `SUPABASE_SERVICE_ROLE_KEY` sind in `.env`
-gesetzt und `sql/schema.sql` wurde ausgeführt. Server starten mit `npm start`.
+Voraussetzung: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` und
+`GEMINI_API_KEY` sind in `.env` gesetzt und `sql/schema.sql` wurde ausgeführt. Der Kunden-Testnutzer
+braucht mindestens ein Fahrzeug in `vehicles`. Server starten mit `npm start`.
 
 1. **Als Mitarbeiter anmelden:** `http://localhost:3000/login` öffnen, die E-Mail/Passwort des
    staff-Testnutzers eingeben → Weiterleitung nach `/staff`. Kopfzeile zeigt Name/E-Mail, Rolle
    „Mitarbeiter“ und den Abmelden-Button.
 2. **Als Kunde anmelden:** im selben Browser zuvor abmelden, dann mit dem customer-Testnutzer
-   anmelden → Weiterleitung nach `/customer` mit dem Button „Fahrzeugschein scannen“.
+   anmelden → Weiterleitung nach `/customer` mit Fahrzeugauswahl und „Letzte Chats“.
 3. **Kunde erreicht `/staff` nicht:** als Kunde eingeloggt `/staff` direkt aufrufen
    (`http://localhost:3000/staff`) → automatische Weiterleitung nach `/customer`.
 4. **Mitarbeiter erreicht `/customer` nicht:** als Mitarbeiter eingeloggt `/customer` direkt
@@ -135,20 +143,68 @@ gesetzt und `sql/schema.sql` wurde ausgeführt. Server starten mit `npm start`.
    `http://localhost:3000/customer` aufrufen → Weiterleitung zu `/login`.
 
 Zusätzlich prüfbar über die API (Statuscodes werden serverseitig gesetzt):
-`GET /api/auth/me` liefert ohne Login `401`, `GET /api/staff/metrics` als Kunde `403`.
+`GET /api/auth/me` liefert ohne Login `401`, `GET /api/staff/metrics` als Kunde `403`,
+`GET /api/chats` ohne Login `401`.
+
+#### KI-Chat testen (Abnahme)
+
+1. Als **Kunde** anmelden und im Bereich „Teileanfrage starten“ ein Fahrzeug wählen → „Chat starten“.
+2. Im Chat schreiben: **„Bremse vorne“**.
+3. Die KI fragt nach (z. B. Bremsbeläge oder Bremsscheiben). Antworten: **„Bremsbeläge“**.
+4. Ggf. weitere gezielte Fragen beantworten (Position/Seite/Menge).
+5. Die KI zeigt eine **Zusammenfassung** und den Button „Anfrage übergeben“. Prüfen und bestätigen.
+6. Danach ist der Chat für den Kunden **nur noch lesbar** (Eingabefeld verschwindet, Hinweis erscheint).
+7. Der Chat erscheint unter **„Letzte Chats“** mit dem Fahrzeug als Titel und dem Status.
+8. Als **Mitarbeiter** anmelden → Reiter „Chats“. Die neue Anfrage ist hervorgehoben; oben stehen der
+   Zähler und ein Badge am Reiter. „Anfrage öffnen“ zeigt Kunde, Fahrzeug (FIN/HSN/TSN), Teilewunsch,
+   Menge, Kommentar und den **Chatverlauf**.
+9. Im Detail-Dialog den **Status** ändern (z. B. auf „In Bearbeitung“) und speichern.
+10. Zurück im Kundenbereich (nach Neuladen): der Status der Anfrage ist aktualisiert; neue Nachrichten
+    sind nur möglich, wenn der Status „wartet_auf_kunde“ ist.
 
 ### Bewusst leer / späterer Ausbau
 
 Diese Bereiche sind absichtlich als Platzhalter angelegt und werden in späteren Schritten befüllt:
 
-- **Chats/Anfragen** – Liste zeigt „Noch keine Chats oder Anfragen vorhanden.“ (Chat-Flow folgt).
-- **Kundenportal** – „Fahrzeugschein scannen“ zeigt nur den Hinweis
+- **Kundenportal** – „Fahrzeugschein scannen“ zeigt weiterhin nur den Hinweis
   „Fahrzeugschein-Scan folgt in einem späteren Schritt.“ (OCR-/Scan-Flow folgt).
 - **Fahrzeuge** – „Noch keine Fahrzeuge hinterlegt.“ (Fahrzeugschein-Verarbeitung folgt).
 - **Historie** – leer (Events entstehen automatisch, sobald Anfragen/Nachrichten/Fahrzeuge existieren).
-- **Statuswechsel** – Auswahlfeld ist als **deaktivierter** Platzhalter sichtbar; die Statuswerte
-  (`neu`, `in_bearbeitung`, `wartet_auf_kunde`, `abgeschlossen`, `abgebrochen`) sind in der Datenbank
-  bereits hinterlegt und der Wechsel ist serverseitig (Trigger) geschützt.
+
+## KI-Teileanfrage-Chat (Gemini)
+
+Der Kunde beschreibt im Chat seinen Teilewunsch. Gemini (serverseitig, `@google/genai`,
+`process.env.GEMINI_API_KEY`) stellt bei Bedarf gezielte Rückfragen und erzeugt daraus eine
+**strukturierte Teileanfrage**. Der Chat-Assistent recherchiert **nicht** selbst: keine Preise,
+keine Verfügbarkeiten, keine Teilenummern, keine Passformgarantie, keine Bestellfreigabe.
+
+- Die KI-Antwort ist ein validiertes JSON (Structured Output) mit `reply`, `vehicle`, `part`
+  (`category`, `position`, `side`, `quantity`, `customerNote`), `status`
+  (`ready_for_review`, `need_more_info`, `unclear`) und `missingInfo`.
+- Das Backend validiert zusätzlich und ersetzt die Fahrzeugdaten durch die **bestätigten**
+  Kundendaten. Fehlen Fahrzeugdaten oder sind sie widersprüchlich, wird keine Anfrage erstellt.
+- Die Anfrage bleibt **Entwurf**, bis der Kunde sie bestätigt. „Übergeben“ bedeutet
+  `part_requests.details.submitted = true` – erst dann erscheint sie im Mitarbeiter-Dashboard.
+- Ein übergebener Chat ist für den Kunden nur noch lesbar; im Status `wartet_auf_kunde`
+  (Rückfrage des Teams) kann der Kunde wieder antworten.
+
+Endpunkte (alle serverseitig auf Rolle und Eigentum geprüft):
+
+| Methode & Route | Zugriff | Zweck |
+| --- | --- | --- |
+| `POST /api/chats/start` | `customer` | Chat für ein bestätigtes Fahrzeug anlegen (Titel aus dem Fahrzeug) |
+| `POST /api/chats/:chatSessionId/message` | `customer` | Kunden-Nachricht speichern, Gemini aufrufen, Entwurf pflegen |
+| `GET /api/chats` | `customer` | eigene Chats („Letzte Chats“) |
+| `GET /api/chats/:chatSessionId` | `customer` | Verlauf, Fahrzeug, Anfragestatus, Entwurf |
+| `POST /api/chats/:chatSessionId/submit` | `customer` | Anfrage bestätigen und an das Dashboard übergeben |
+| `GET /api/customer/vehicles` | `customer` | eigene Fahrzeuge für die Auswahl |
+| `GET /api/staff/requests` | `staff` | übergebene Anfragen + Zähler neuer Anfragen |
+| `GET /api/staff/requests/:id` | `staff` | Anfrage-Detail inkl. Chatverlauf |
+| `PATCH /api/staff/requests/:id/status` | `staff` | Status ändern (im Nutzerkontext, damit der Trigger greift) |
+
+Fehlerfälle werden kundenfreundlich beantwortet (ohne technische Details): Gemini nicht
+erreichbar → „Der Chat ist derzeit nicht verfügbar. Bitte versuche es später erneut.“; Rate Limit
+→ verständliche Auslastungsmeldung; ungültige KI-Antwort → keine Anfrage, Chat läuft weiter.
 
 ## Ablauf in der App
 

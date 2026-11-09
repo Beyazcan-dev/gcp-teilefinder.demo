@@ -454,15 +454,265 @@
   color: var(--text-faint);
 }
 
+/* ===== KI-Chat (chat-) ===== */
+
+.chat-start {
+  margin-top: 4px;
+}
+
+/* Fahrzeugkontext oben im Chat */
+.chat-kontext {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+}
+
+.chat-kontext-titel {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.chat-kontext-meta {
+  font-family: 'SF Mono', 'Consolas', monospace;
+  font-size: 0.76rem;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+/* Nachrichtenverlauf */
+.chat-verlauf {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 14px 0 0;
+  padding: 14px;
+  max-height: 58vh;
+  overflow-y: auto;
+  border-radius: var(--radius);
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--glass-border);
+  -webkit-overflow-scrolling: touch;
+}
+
+.chat-blase {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 86%;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+}
+
+.chat-blase--kunde {
+  align-self: flex-end;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.28), rgba(59, 130, 246, 0.28));
+  border-color: rgba(167, 139, 250, 0.4);
+}
+
+.chat-blase--ki {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.chat-blase--system {
+  align-self: center;
+  max-width: 100%;
+  text-align: center;
+  border-style: dashed;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.chat-blase-rolle {
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+
+.chat-blase-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.chat-blase-zeit {
+  font-size: 0.66rem;
+  color: var(--text-faint);
+}
+
+/* Ladezustand während die KI antwortet */
+.chat-laedt {
+  margin: 12px 0 0;
+  font-size: 0.86rem;
+  color: var(--text-dim);
+  animation: chatPuls 1.2s var(--ease) infinite;
+}
+
+@keyframes chatPuls {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+/* Zusammenfassung vor der Übergabe */
+.chat-zusammenfassung {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: var(--radius);
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.10), rgba(59, 130, 246, 0.10));
+  border: 1px solid rgba(167, 139, 250, 0.25);
+  animation: fadeUp 0.3s var(--ease);
+}
+
+.chat-zusammenfassung-titel {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.chat-zusammenfassung-status {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chat-offen-liste {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.9rem;
+  color: var(--text-dim);
+}
+
+/* Eingabebereich */
+.chat-eingabe {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.chat-eingabe textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 64px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.95rem;
+  transition: border-color 0.25s var(--ease), box-shadow 0.25s var(--ease);
+}
+
+.chat-eingabe textarea:focus {
+  outline: none;
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.12);
+}
+
+.chat-eingabe textarea::placeholder {
+  color: var(--text-faint);
+}
+
+/* Chat-Eintrag in „Letzte Chats“ */
+.chat-eintrag {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.25s var(--ease), background 0.25s var(--ease);
+}
+
+.chat-eintrag:hover {
+  border-color: rgba(167, 139, 250, 0.5);
+  background: rgba(139, 92, 246, 0.08);
+}
+
+.chat-eintrag-meta {
+  font-size: 0.78rem;
+  color: var(--text-faint);
+}
+
+/* ===== Benachrichtigung neuer Anfragen (neu-) ===== */
+
+.neu-hinweis {
+  margin: 0 0 4px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(96, 165, 250, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.32);
+  color: #d3e6ff;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.item-karte--neu {
+  border-color: rgba(167, 139, 250, 0.55);
+  box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.2);
+}
+
+.status-neu {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.16);
+  border-color: rgba(167, 139, 250, 0.45);
+}
+
+.tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  margin-left: 8px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #a78bfa, #60a5fa);
+  color: #0a0a14;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
 /* ===== Reduzierte Bewegung ===== */
 @media (prefers-reduced-motion: reduce) {
   .auth-fehler,
   .tab-section,
-  .detail-bereich {
+  .detail-bereich,
+  .chat-zusammenfassung {
+    animation: none !important;
+  }
+  .chat-laedt {
     animation: none !important;
   }
   .tab-btn,
   .kunden-eintrag,
+  .chat-eintrag,
   .kpi-card {
     transition: none !important;
   }
