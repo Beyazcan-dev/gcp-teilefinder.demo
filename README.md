@@ -59,6 +59,8 @@ SUPABASE_SERVICE_ROLE_KEY=
 
 # KI-Chat (Gemini) – serverseitiger Teileanfrage-Assistent. Nur Platzhalter, echter Schlüssel nur in .env.
 GEMINI_API_KEY=dein_gemini_api_key_hier
+GEMINI_MODEL=gemini-3.5-flash
+GEMINI_TIMEOUT_MS=60000
 ```
 
 ## Start
@@ -177,6 +179,16 @@ Der Kunde beschreibt im Chat seinen Teilewunsch. Gemini (serverseitig, `@google/
 `process.env.GEMINI_API_KEY`) stellt bei Bedarf gezielte Rückfragen und erzeugt daraus eine
 **strukturierte Teileanfrage**. Der Chat-Assistent recherchiert **nicht** selbst: keine Preise,
 keine Verfügbarkeiten, keine Teilenummern, keine Passformgarantie, keine Bestellfreigabe.
+
+- Modell: `GEMINI_MODEL` (Standard `gemini-3.5-flash`, Text-Chat mit Structured Output).
+  Ältere Modelle wie `gemini-2.5-flash`/`gemini-2.5-flash-lite` werden von der Gemini-API
+  inzwischen abgelehnt (HTTP 404, „no longer available to new users“); `gemini-3.7/3.8-flash`
+  sind zeitweise überlastet (HTTP 503). `gemini-3.5-flash` ist stabil verfügbar.
+- Timeout: `GEMINI_TIMEOUT_MS` (Standard `60000`). Ein hängender API-Aufruf wird abgebrochen
+  und als sauberer Fehler behandelt, statt die Anfrage unbegrenzt zu blockieren.
+- Der Schlüssel wird nur aus `process.env.GEMINI_API_KEY` gelesen und nie geloggt; bei Fehlern
+  protokolliert der Server ausschließlich HTTP-Status, Fehlername, Kurzmeldung (ohne Schlüssel)
+  und ob der Schlüssel vorhanden ist. Kunden sehen nur eine allgemeine, verständliche Meldung.
 
 - Die KI-Antwort ist ein validiertes JSON (Structured Output) mit `reply`, `vehicle`, `part`
   (`category`, `position`, `side`, `quantity`, `customerNote`), `status`
