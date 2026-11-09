@@ -60,6 +60,7 @@ SUPABASE_SERVICE_ROLE_KEY=
 # KI-Chat (Gemini) – serverseitiger Teileanfrage-Assistent. Nur Platzhalter, echter Schlüssel nur in .env.
 GEMINI_API_KEY=dein_gemini_api_key_hier
 GEMINI_MODEL=gemini-3.5-flash
+GEMINI_FALLBACK_MODELS=gemini-3.6-flash,gemini-3.5-flash-lite
 GEMINI_TIMEOUT_MS=60000
 ```
 
@@ -184,6 +185,13 @@ keine Verfügbarkeiten, keine Teilenummern, keine Passformgarantie, keine Bestel
   Ältere Modelle wie `gemini-2.5-flash`/`gemini-2.5-flash-lite` werden von der Gemini-API
   inzwischen abgelehnt (HTTP 404, „no longer available to new users“); `gemini-3.7/3.8-flash`
   sind zeitweise überlastet (HTTP 503). `gemini-3.5-flash` ist stabil verfügbar.
+- Fallback: Bei Überlastung (HTTP 503), Rate-Limit (HTTP 429) oder Timeout wird automatisch
+  das nächste Modell aus `GEMINI_FALLBACK_MODELS` (kommagetrennt, Standard
+  `gemini-3.6-flash,gemini-3.5-flash-lite`, maximal 3) versucht. Jeder Wechsel wird serverseitig
+  mit Ausgangsmodell, Zielmodell, Status und Dauer protokolliert. Schlagen alle Modelle fehl,
+  erhält der Kunde die Meldung „Der KI-Chat ist derzeit stark ausgelastet. Bitte versuche es in
+  wenigen Minuten erneut.“ Nicht-modellbezogene Fehler (z. B. Schlüsselproblem) lösen keinen
+  Fallback aus.
 - Timeout: `GEMINI_TIMEOUT_MS` (Standard `60000`). Ein hängender API-Aufruf wird abgebrochen
   und als sauberer Fehler behandelt, statt die Anfrage unbegrenzt zu blockieren.
 - Der Schlüssel wird nur aus `process.env.GEMINI_API_KEY` gelesen und nie geloggt; bei Fehlern
