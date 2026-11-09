@@ -44,18 +44,20 @@
 
   var STATUS_LABELS = {
     neu: 'Neu',
+    wartet_auf_mitarbeiter: 'Wartet auf Mitarbeiter',
     in_bearbeitung: 'In Bearbeitung',
     wartet_auf_kunde: 'Wartet auf Kunde',
     abgeschlossen: 'Abgeschlossen',
     abgebrochen: 'Abgebrochen'
   };
-  var STATUS_REIHENFOLGE = ['neu', 'in_bearbeitung', 'wartet_auf_kunde', 'abgeschlossen', 'abgebrochen'];
+  var STATUS_REIHENFOLGE = ['neu', 'wartet_auf_mitarbeiter', 'in_bearbeitung', 'wartet_auf_kunde', 'abgeschlossen', 'abgebrochen'];
 
   function statusKlasse(status) {
     switch (status) {
       case 'abgeschlossen': return 'status-ok';
       case 'abgebrochen': return 'status-danger';
       case 'in_bearbeitung': return 'status-warn';
+      case 'wartet_auf_mitarbeiter': return 'status-neu';
       case 'wartet_auf_kunde': return 'status-warn';
       case 'neu': return 'status-info';
       default: return 'status-info';
@@ -147,9 +149,11 @@
     kopf.appendChild(erzeuge('span', 'item-titel', a.fahrzeugTitel || a.title || 'Teileanfrage'));
     kopf.appendChild(statusBadge(a.status));
     if (a.neu) kopf.appendChild(erzeuge('span', 'status-badge status-neu', 'Neu'));
+    if (a.ungelesen > 0) kopf.appendChild(erzeuge('span', 'chat-ungelesen', a.ungelesen + ' neu'));
     karte.appendChild(kopf);
 
     if (a.kundeName) karte.appendChild(zeile('Kunde', a.kundeName));
+    if (a.uebernommenVon) karte.appendChild(zeile('Übernommen von', a.uebernommenVon));
     var wunsch = teilewunsch(a);
     if (wunsch) karte.appendChild(zeile('Teilewunsch', wunsch));
     if (a.quantity) karte.appendChild(zeile('Menge', String(a.quantity)));
@@ -162,7 +166,7 @@
     }
 
     if (a.chatSessionId) {
-      var knopf = erzeuge('button', 'btn btn-ghost', 'Anfrage öffnen');
+      var knopf = erzeuge('button', 'btn btn-ghost', a.uebernommenVon ? 'Chat öffnen' : 'Chat übernehmen');
       knopf.type = 'button';
       knopf.addEventListener('click', function () { oeffneAnfrage(a.id); });
       karte.appendChild(knopf);
@@ -269,6 +273,7 @@
     setzeDetail('anfrageKommentar', a.customerNote);
     setzeDetail('anfrageErstellt', formatiereDatum(a.erstellt));
     setzeDetail('anfrageAktualisiert', formatiereDatum(a.aktualisiert));
+    setzeDetail('anfrageUebernommenVon', a.uebernommenVon || 'Noch nicht übernommen');
 
     // Statusanzeige als Badge.
     var statusWert = document.getElementById('anfrageStatusWert');
@@ -278,6 +283,9 @@
     // Statusauswahl auf den aktuellen Wert setzen.
     var select = document.getElementById('anfrageStatusSelect');
     select.value = a.status || 'neu';
+
+    zeichneUebernahme(a);
+    zeichneAntwortbereich(a);
 
     // Chatverlauf.
     var verlauf = document.getElementById('anfrageVerlauf');
@@ -295,14 +303,68 @@
     verlauf.scrollTop = verlauf.scrollHeight;
   }
 
+  // Übernahmebereich: Button zum Übernehmen oder Hinweis, wer bereits übernommen hat.
+  function zeichneUebernahme(a) {
+    var box = document.getElementById('anfrageUebernahmeBox');
+    var hinweis = document.getElementById('anfrageUebernahmeHinweis');
+    var knopf = document.getElementById('anfrageUebernehmen');
+
+    if (a.schreibgeschuetzt) {
+      box.hidden = true;
+      return;
+    }
+    if (a.istMeine) {
+      box.hidden = false;
+      hinweis.textContent = 'Du hast diesen Chat übernommen. Neue Nachrichten des Kunden erscheinen hier.';
+      knopf.hidden = true;
+      return;
+    }
+    if (a.uebernahmeMoeglich) {
+      box.hidden = false;
+      hinweis.textContent = 'Dieser Chat ist noch nicht übernommen. Mit dem Button übernimmst du ihn verbindlich.';
+      knopf.hidden = false;
+      return;
+    }
+    box.hidden = false;
+    hinweis.textContent = 'Dieser Chat wurde bereits von ' + (a.uebernommenVon || 'einem Kollegen') + ' übernommen.';
+    knopf.hidden = true;
+  }
+
+  // Antwortfeld: nur der übernehmende Mitarbeiter darf schreiben; geschlossene Chats sind gesperrt.
+  function zeichneAntwortbereich(a) {
+    var form = document.getElementById('anfrageAntwortForm');
+    var hinweis = document.getElementById('anfrageAntwortHinweis');
+    var abschluss = document.getElementById('anfrageAbschliessen');
+
+    if (a.schreibgeschuetzt) {
+      form.hidden = true;
+      hinweis.hidden = false;
+      hinweis.textContent = 'Dieser Chat ist abgeschlossen und nur noch lesbar.';
+      return;
+    }
+    if (!a.istMeine) {
+      form.hidden = true;
+      hinweis.hidden = false;
+      hinweis.textContent = a.uebernahmeMoeglich
+        ? 'Bitte übernimm zuerst den Chat, um antworten zu können.'
+        : 'Nur ' + (a.uebernommenVon || 'der übernehmende Mitarbeiter') + ' kann in diesem Chat antworten.';
+      return;
+    }
+    form.hidden = false;
+    hinweis.hidden = true;
+    abschluss.hidden = false;
+  }
+
   function nachrichtBlase(m) {
     var istKi = m.rolle === 'assistant';
     var istSystem = m.rolle === 'system';
+    var istStaff = m.rolle === 'staff';
     var klassen = istSystem
       ? 'chat-blase chat-blase--system'
-      : (istKi ? 'chat-blase chat-blase--ki' : 'chat-blase chat-blase--kunde');
+      : (istStaff ? 'chat-blase chat-blase--staff' : (istKi ? 'chat-blase chat-blase--ki' : 'chat-blase chat-blase--kunde'));
+    var rolle = istSystem ? 'Hinweis' : (istStaff ? 'Mitarbeiter' : (istKi ? 'KI' : 'Kunde'));
     var blase = erzeuge('div', klassen);
-    blase.appendChild(erzeuge('span', 'chat-blase-rolle', istSystem ? 'Hinweis' : (istKi ? 'KI' : 'Kunde')));
+    blase.appendChild(erzeuge('span', 'chat-blase-rolle', rolle));
     blase.appendChild(erzeuge('p', 'chat-blase-text', m.text || ''));
     if (m.zeit) blase.appendChild(erzeuge('span', 'chat-blase-zeit', formatiereDatum(m.zeit)));
     return blase;
@@ -343,6 +405,106 @@
       .catch(function () {
         hinweis.textContent = 'Status konnte nicht geändert werden.';
         hinweis.hidden = false;
+      })
+      .then(function () {
+        knopf.disabled = false;
+      });
+  }
+
+  /* ===== Übernahme / Antwort / Abschluss ===== */
+
+  function zeigeAntwortFehler(text) {
+    var box = document.getElementById('anfrageAntwortFehler');
+    box.hidden = true;
+    box.textContent = '';
+    if (text) {
+      box.textContent = text;
+      box.hidden = false;
+    }
+  }
+
+  function uebernehmeChat() {
+    if (!aktuellerAnfrageId) return;
+    var knopf = document.getElementById('anfrageUebernehmen');
+    var fehlerBox = document.getElementById('anfrageDetailFehler');
+    fehlerBox.hidden = true;
+    fehlerBox.textContent = '';
+    knopf.disabled = true;
+    holeJson('/api/staff/requests/' + encodeURIComponent(aktuellerAnfrageId) + '/accept', { method: 'POST' })
+      .then(function (r) {
+        var json = r.json || {};
+        if (r.status === 200 && json.ok) {
+          return ladeAnfrageDetail(aktuellerAnfrageId).then(function () { return ladeChats(); });
+        }
+        fehlerBox.textContent = json.fehler || 'Der Chat konnte nicht übernommen werden.';
+        fehlerBox.hidden = false;
+        if (r.status === 409) {
+          return ladeAnfrageDetail(aktuellerAnfrageId).then(function () { return ladeChats(); });
+        }
+      })
+      .catch(function () {
+        fehlerBox.textContent = 'Der Chat konnte nicht übernommen werden.';
+        fehlerBox.hidden = false;
+      })
+      .then(function () {
+        knopf.disabled = false;
+      });
+  }
+
+  function sendeAntwort() {
+    if (!aktuellerAnfrageId) return;
+    var feld = document.getElementById('anfrageAntwortText');
+    var knopf = document.getElementById('anfrageSenden');
+    var text = (feld.value || '').trim();
+    if (!text) return;
+
+    knopf.disabled = true;
+    feld.disabled = true;
+    zeigeAntwortFehler('');
+
+    holeJson('/api/staff/requests/' + encodeURIComponent(aktuellerAnfrageId) + '/message', {
+      method: 'POST',
+      body: { text: text }
+    })
+      .then(function (r) {
+        var json = r.json || {};
+        if (r.status === 200 && json.ok) {
+          feld.value = '';
+          return ladeAnfrageDetail(aktuellerAnfrageId).then(function () { return ladeChats(); });
+        }
+        zeigeAntwortFehler(json.fehler || 'Die Nachricht konnte nicht gesendet werden.');
+        if (r.status === 409) {
+          return ladeAnfrageDetail(aktuellerAnfrageId);
+        }
+      })
+      .catch(function () {
+        zeigeAntwortFehler('Die Nachricht konnte nicht gesendet werden.');
+      })
+      .then(function () {
+        knopf.disabled = false;
+        feld.disabled = false;
+      });
+  }
+
+  function schliesseAnfrage() {
+    if (!aktuellerAnfrageId) return;
+    var knopf = document.getElementById('anfrageAbschliessen');
+    var fehlerBox = document.getElementById('anfrageDetailFehler');
+    fehlerBox.hidden = true;
+    fehlerBox.textContent = '';
+    knopf.disabled = true;
+    holeJson('/api/staff/requests/' + encodeURIComponent(aktuellerAnfrageId) + '/complete', { method: 'POST' })
+      .then(function (r) {
+        var json = r.json || {};
+        if (r.status === 200 && json.ok) {
+          return ladeAnfrageDetail(aktuellerAnfrageId).then(function () { return ladeChats(); });
+        }
+        fehlerBox.textContent = json.fehler || 'Der Chat konnte nicht abgeschlossen werden.';
+        fehlerBox.hidden = false;
+      })
+      .catch(function () {
+        fehlerBox.textContent = 'Der Chat konnte nicht abgeschlossen werden.';
+        fehlerBox.hidden = false;
       })
       .then(function () {
         knopf.disabled = false;
@@ -434,15 +596,27 @@
     var liste = document.getElementById('chatsListe');
     var leer = document.getElementById('chatsLeer');
     var neuBox = document.getElementById('chatsNeu');
-    return holeJson('/api/staff/requests')
+
+    var statusFeld = document.getElementById('chatFilterStatus');
+    var sucheFeld = document.getElementById('chatSuche');
+    var status = statusFeld ? statusFeld.value : '';
+    var suche = sucheFeld ? (sucheFeld.value || '').trim() : '';
+
+    var params = [];
+    if (status) params.push('status=' + encodeURIComponent(status));
+    if (suche) params.push('suche=' + encodeURIComponent(suche));
+    var url = '/api/staff/requests' + (params.length ? '?' + params.join('&') : '');
+
+    return holeJson(url)
       .then(function (r) {
         var json = r.json || {};
         var anfragen = Array.isArray(json.anfragen) ? json.anfragen : [];
         leereKnoten(liste);
         if (anfragen.length === 0) {
+          var gefiltert = Boolean(status || suche);
           leer.textContent = (r.status === 503 && json.fehler)
             ? json.fehler
-            : 'Noch keine übergebenen Anfragen vorhanden.';
+            : (gefiltert ? 'Keine Anfragen zu dieser Auswahl.' : 'Noch keine übergebenen Anfragen vorhanden.');
           leer.hidden = false;
         } else {
           leer.hidden = true;
@@ -472,16 +646,59 @@
       });
   }
 
-  var chatPollTimer = null;
+  // Statusfilter füllen (immer mit "Alle").
+  function fuellFilterSelect() {
+    var select = document.getElementById('chatFilterStatus');
+    if (!select || select.options.length) return;
+    var alle = document.createElement('option');
+    alle.value = '';
+    alle.textContent = 'Alle Status';
+    select.appendChild(alle);
+    for (var i = 0; i < STATUS_REIHENFOLGE.length; i++) {
+      var opt = document.createElement('option');
+      opt.value = STATUS_REIHENFOLGE[i];
+      opt.textContent = STATUS_LABELS[STATUS_REIHENFOLGE[i]];
+      select.appendChild(opt);
+    }
+  }
 
-  // Leichtes Polling (kein Realtime): hält Liste und Neu-Zähler aktuell.
-  function starteChatPolling() {
-    if (chatPollTimer) return;
-    chatPollTimer = setInterval(function () {
-      if (document.hidden) return;
+  var realtimeQuelle = null;
+  var realtimeTimer = null;
+
+  // Nach einer Änderung die betroffenen Ansichten debounced neu laden.
+  function aktualisiereNachAenderung() {
+    if (realtimeTimer) return;
+    realtimeTimer = setTimeout(function () {
+      realtimeTimer = null;
       ladeChats();
       ladeKennzahlen();
-    }, 30000);
+      if (aktuellerAnfrageId) ladeAnfrageDetail(aktuellerAnfrageId);
+      if (aktuellerKundeId) ladeKundendetail(aktuellerKundeId);
+    }, 400);
+  }
+
+  // Echtzeit über die serverseitige SSE-Brücke (kein Supabase-Schlüssel im Browser).
+  function starteRealtime() {
+    if (typeof window.EventSource !== 'function') return;
+    try {
+      realtimeQuelle = new EventSource('/api/realtime/stream');
+    } catch (e) {
+      return;
+    }
+
+    realtimeQuelle.addEventListener('aenderung', aktualisiereNachAenderung);
+
+    // Nach jedem (Wieder-)Aufbau einmal vollständig nachladen – Fallback,
+    // falls zwischenzeitlich Ereignisse verloren gegangen sind.
+    realtimeQuelle.addEventListener('bereit', function () {
+      ladeChats();
+      ladeKennzahlen();
+      if (aktuellerAnfrageId) ladeAnfrageDetail(aktuellerAnfrageId);
+    });
+
+    window.addEventListener('beforeunload', function () {
+      if (realtimeQuelle) realtimeQuelle.close();
+    });
   }
 
   function ladeKunden(suche) {
@@ -712,13 +929,28 @@
       speichereNotiz();
     });
 
-    // Anfrage-Detail: schließen und Status ändern.
+    // Anfrage-Detail: schließen, Status ändern, übernehmen, antworten, abschließen.
     fuellStatusSelect();
+    fuellFilterSelect();
     document.getElementById('anfrageDetailZurueck').addEventListener('click', function () {
       document.getElementById('anfrageDetail').hidden = true;
       aktuellerAnfrageId = null;
     });
     document.getElementById('anfrageStatusSpeichern').addEventListener('click', speichereStatus);
+    document.getElementById('anfrageUebernehmen').addEventListener('click', uebernehmeChat);
+    document.getElementById('anfrageAbschliessen').addEventListener('click', schliesseAnfrage);
+    document.getElementById('anfrageAntwortForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      sendeAntwort();
+    });
+
+    // Filter und Suche im Chats-Reiter (mit kleiner Verzögerung bei der Suche).
+    var filterSucheTimer = null;
+    document.getElementById('chatSuche').addEventListener('input', function () {
+      if (filterSucheTimer) clearTimeout(filterSucheTimer);
+      filterSucheTimer = setTimeout(function () { ladeChats(); }, 250);
+    });
+    document.getElementById('chatFilterStatus').addEventListener('change', function () { ladeChats(); });
 
     // Abmelden.
     document.getElementById('logoutBtn').addEventListener('click', abmelden);
@@ -740,9 +972,9 @@
           : (json.name || json.email || 'Mitarbeiter');
         document.getElementById('staffName').textContent = anzeige;
         aktiviereBereich('uebersicht');
-        // Neue-Anfragen-Zähler sofort füllen und aktuell halten.
+        // Neue-Anfragen-Zähler sofort füllen und per Echtzeit aktuell halten.
         ladeChats();
-        starteChatPolling();
+        starteRealtime();
       })
       .catch(function () {
         window.location.assign('/login');

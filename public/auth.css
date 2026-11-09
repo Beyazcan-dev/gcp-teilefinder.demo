@@ -835,6 +835,156 @@
   }
 }
 
+/* ===== Kundenportal: Navigation ===== */
+
+.kunden-nav {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 18px 0 4px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+}
+
+.kunden-nav-btn {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 42px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.25s var(--ease), color 0.25s var(--ease), border-color 0.25s var(--ease);
+}
+
+.kunden-nav-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.kunden-nav-btn.is-active {
+  color: var(--text);
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.28), rgba(59, 130, 246, 0.28));
+  border-color: rgba(167, 139, 250, 0.4);
+}
+
+.kunden-nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 6px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #a78bfa, #60a5fa);
+  color: #0a0a14;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+/* Bereichs-Container (Übersicht, Fahrzeuge, Chats, Profil) */
+.bereich-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+  animation: fadeUp 0.3s var(--ease);
+}
+
+.detail-liste {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Kleines Zähl-Badge in Fahrzeug-/Anfragekarten */
+.item-badge {
+  margin-left: auto;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+/* ===== Echtzeit-Hinweise (ungelesen) ===== */
+
+.chat-ungelesen {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #a78bfa, #60a5fa);
+  color: #0a0a14;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.chat-eintrag--neu {
+  border-color: rgba(167, 139, 250, 0.55);
+  box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.2);
+}
+
+/* ===== Mitarbeiter-Chat: Filter, Übernahme, Antwort ===== */
+
+.chat-filter {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.chat-filter .field {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.uebernahme-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 14px 0;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.10), rgba(59, 130, 246, 0.10));
+  border: 1px solid rgba(167, 139, 250, 0.25);
+}
+
+.uebernahme-box .muted {
+  margin: 0;
+}
+
+/* Mitarbeiter-Nachricht im Verlauf (rechts, abgesetzt vom Kunden). */
+.chat-blase--staff {
+  align-self: flex-end;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(59, 130, 246, 0.22));
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+.chat-eingabe-aktionen {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.chat-eingabe-aktionen .btn {
+  flex: 0 1 auto;
+  width: auto;
+  min-height: 44px;
+  padding: 8px 20px;
+}
+
 /* ===== Reduzierte Bewegung ===== */
 @media (prefers-reduced-motion: reduce) {
   .auth-fehler,

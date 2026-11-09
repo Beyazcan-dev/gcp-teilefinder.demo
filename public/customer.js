@@ -73,8 +73,9 @@
 
   var STATUS_LABELS = {
     neu: 'Neu',
+    wartet_auf_mitarbeiter: 'Wartet auf Mitarbeiter',
     in_bearbeitung: 'In Bearbeitung',
-    wartet_auf_kunde: 'Wartet auf Rückfrage',
+    wartet_auf_kunde: 'Wartet auf deine Antwort',
     abgeschlossen: 'Abgeschlossen',
     abgebrochen: 'Abgebrochen'
   };
@@ -84,6 +85,7 @@
       case 'abgeschlossen': return 'status-ok';
       case 'abgebrochen': return 'status-danger';
       case 'in_bearbeitung': return 'status-warn';
+      case 'wartet_auf_mitarbeiter': return 'status-info';
       case 'wartet_auf_kunde': return 'status-warn';
       default: return 'status-info';
     }
@@ -111,20 +113,65 @@
   var aktuellerChatId = null;
   var sendet = false;
   var speichert = false;
+  var aktuellerBereich = 'start';
+  var realtimeQuelle = null;
+  var realtimeTimer = null;
 
-  /* ===== Startbereich: Fahrzeuge ===== */
+  /* ===== Navigation ===== */
+
+  var BEREICHE = ['start', 'fahrzeuge', 'chats', 'profil'];
+
+  function zeigeBereich(name) {
+    if (BEREICHE.indexOf(name) === -1) name = 'start';
+    aktuellerBereich = name;
+
+    // Chat-Ansicht verlassen, wenn in einen Navigationsbereich gewechselt wird.
+    document.getElementById('bereichChat').hidden = true;
+
+    BEREICHE.forEach(function (teil) {
+      var panel = document.getElementById('bereich' + teil.charAt(0).toUpperCase() + teil.slice(1));
+      if (panel) panel.hidden = teil !== name;
+    });
+
+    var knoepfe = document.querySelectorAll('#kundenNav .kunden-nav-btn');
+    for (var i = 0; i < knoepfe.length; i++) {
+      knoepfe[i].classList.toggle('is-active', knoepfe[i].getAttribute('data-bereich') === name);
+    }
+
+    if (name === 'fahrzeuge') ladeFahrzeuge();
+    if (name === 'chats') ladeChats();
+    if (name === 'profil') ladeUebersicht();
+  }
+
+  function setzeChatsBadge(anzahl) {
+    var badge = document.getElementById('navChatsBadge');
+    if (!badge) return;
+    if (anzahl > 0) {
+      badge.textContent = String(anzahl);
+      badge.hidden = false;
+    } else {
+      badge.hidden = true;
+    }
+  }
+
+  /* ===== Fahrzeuge ===== */
 
   function fahrzeugKarte(f) {
     var karte = erzeuge('article', 'item-karte');
     var kopf = erzeuge('div', 'item-kopf');
     kopf.appendChild(erzeuge('span', 'item-titel', f.titel || 'Fahrzeug'));
+    kopf.appendChild(erzeuge('span', 'item-badge', (typeof f.anfragen === 'number' ? f.anfragen : 0) + ' Anfragen'));
     karte.appendChild(kopf);
-    if (f.fin) karte.appendChild(zeile('FIN', f.fin, true));
-    if (f.hsn || f.tsn) {
-      karte.appendChild(zeile('HSN / TSN', [f.hsn, f.tsn].filter(Boolean).join(' / '), true));
-    }
 
-    var knopf = erzeuge('button', 'btn btn-primary chat-start', 'Chat starten');
+    if (f.make) karte.appendChild(zeile('Hersteller', f.make));
+    if (f.model) karte.appendChild(zeile('Modell', f.model));
+    if (f.variant) karte.appendChild(zeile('Variante', f.variant));
+    if (f.fin) karte.appendChild(zeile('FIN', f.fin, true));
+    if (f.hsn || f.tsn) karte.appendChild(zeile('HSN / TSN', [f.hsn, f.tsn].filter(Boolean).join(' / '), true));
+    karte.appendChild(zeile('Erstzulassung', f.first_registration ? formatiereDatum(f.first_registration) : '–'));
+    karte.appendChild(zeile('Hinzugefügt', formatiereDatum(f.erstellt)));
+
+    var knopf = erzeuge('button', 'btn btn-primary chat-start', 'Neue Anfrage starten');
     knopf.type = 'button';
     knopf.addEventListener('click', function () { starteChat(f.id, knopf); });
     karte.appendChild(knopf);
@@ -133,6 +180,7 @@
 
   function zeigeStartFehler(text) {
     var box = document.getElementById('anfrageFehler');
+    if (!box) return;
     if (!text) {
       box.hidden = true;
       box.textContent = '';
@@ -143,24 +191,25 @@
   }
 
   function ladeFahrzeuge() {
-    var box = document.getElementById('fahrzeugAuswahl');
-    var leer = document.getElementById('fahrzeugLeer');
+    var box = document.getElementById('fahrzeugeListe');
+    var leer = document.getElementById('fahrzeugeLeer');
+    if (!box) return Promise.resolve();
     return holeJson('/api/customer/vehicles')
       .then(function (r) {
         var fahrzeuge = (r.json && r.json.fahrzeuge) || [];
         leereKnoten(box);
         if (!Array.isArray(fahrzeuge) || fahrzeuge.length === 0) {
-          leer.hidden = false;
+          if (leer) leer.hidden = false;
           return;
         }
-        leer.hidden = true;
+        if (leer) leer.hidden = true;
         for (var i = 0; i < fahrzeuge.length; i++) {
           box.appendChild(fahrzeugKarte(fahrzeuge[i]));
         }
       })
       .catch(function () {
         leereKnoten(box);
-        leer.hidden = false;
+        if (leer) leer.hidden = false;
       });
   }
 
@@ -181,12 +230,13 @@
       .then(function () { if (knopf) knopf.disabled = false; });
   }
 
-  /* ===== „Letzte Chats“ ===== */
+  /* ===== „Meine Chats“ ===== */
 
   function chatEintrag(c) {
     var knopf = document.createElement('button');
     knopf.type = 'button';
     knopf.className = 'chat-eintrag';
+    if (c.ungelesen > 0) knopf.classList.add('chat-eintrag--neu');
 
     var kopf = erzeuge('div', 'item-kopf');
     kopf.appendChild(erzeuge('span', 'item-titel', c.titel || 'Fahrzeug'));
@@ -195,13 +245,23 @@
     } else {
       kopf.appendChild(statusBadge(c.status));
     }
+    if (c.ungelesen > 0) {
+      kopf.appendChild(erzeuge('span', 'chat-ungelesen', c.ungelesen + ' neu'));
+    }
     knopf.appendChild(kopf);
 
     knopf.appendChild(erzeuge('span', 'chat-eintrag-meta', 'Letzte Aktivität: ' + formatiereDatum(c.aktualisiert || c.erstellt)));
 
-    var zusatz = c.istEntwurf
-      ? 'Noch nicht übergeben – du kannst den Chat fortsetzen.'
-      : (c.schreibgeschuetzt ? 'Übergeben – nur noch lesbar.' : 'Offen – du kannst antworten.');
+    var zusatz;
+    if (c.istEntwurf) {
+      zusatz = 'Noch nicht übergeben – du kannst den Chat fortsetzen.';
+    } else if (c.schreibgeschuetzt) {
+      zusatz = 'Abgeschlossen – nur noch lesbar.';
+    } else if (c.mitarbeiterAktiv) {
+      zusatz = 'Ein Mitarbeiter des GCP-Teams bearbeitet deine Anfrage.';
+    } else {
+      zusatz = 'Offen – du kannst antworten.';
+    }
     knopf.appendChild(erzeuge('span', 'chat-eintrag-meta', zusatz));
 
     knopf.addEventListener('click', function () { oeffneChat(c.id); });
@@ -211,23 +271,30 @@
   function ladeChats() {
     var box = document.getElementById('chatsListe');
     var leer = document.getElementById('chatsLeer');
+    if (!box) return Promise.resolve();
     return holeJson('/api/chats')
       .then(function (r) {
         var chats = (r.json && r.json.chats) || [];
         leereKnoten(box);
         if (!Array.isArray(chats) || chats.length === 0) {
-          leer.hidden = false;
+          if (leer) leer.hidden = false;
+          setzeChatsBadge(0);
           return;
         }
-        leer.hidden = true;
+        if (leer) leer.hidden = true;
+        var ungel = 0;
         for (var i = 0; i < chats.length; i++) {
           box.appendChild(chatEintrag(chats[i]));
+          if (chats[i].ungelesen > 0) ungel += chats[i].ungelesen;
         }
+        setzeChatsBadge(ungel);
       })
       .catch(function () {
         leereKnoten(box);
-        leer.textContent = 'Chats konnten nicht geladen werden.';
-        leer.hidden = false;
+        if (leer) {
+          leer.textContent = 'Chats konnten nicht geladen werden.';
+          leer.hidden = false;
+        }
       });
   }
 
@@ -246,7 +313,11 @@
 
   function oeffneChat(id) {
     aktuellerChatId = id;
-    document.getElementById('bereichStart').hidden = true;
+    // Alle Navigationsbereiche ausblenden, Chat-Ansicht einblenden.
+    BEREICHE.forEach(function (teil) {
+      var panel = document.getElementById('bereich' + teil.charAt(0).toUpperCase() + teil.slice(1));
+      if (panel) panel.hidden = true;
+    });
     var bereich = document.getElementById('bereichChat');
     bereich.hidden = false;
     if (typeof bereich.scrollIntoView === 'function') {
@@ -258,12 +329,7 @@
   function schliesseChat() {
     aktuellerChatId = null;
     document.getElementById('bereichChat').hidden = true;
-    document.getElementById('bereichStart').hidden = false;
-    ladeChats();
-    var start = document.getElementById('bereichStart');
-    if (typeof start.scrollIntoView === 'function') {
-      start.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    zeigeBereich('chats');
   }
 
   function ladeChat(id) {
@@ -316,9 +382,28 @@
     var box = document.getElementById('chatStatusHinweis');
     box.hidden = true;
     box.textContent = '';
+    var chat = json.chat || {};
     var anfrage = json.anfrage;
+
     if (anfrage && anfrage.status === 'wartet_auf_kunde') {
       box.textContent = 'Unser GCP-Team hat eine Rückfrage. Du kannst unten im Chat antworten.';
+      box.hidden = false;
+      return;
+    }
+    if (chat.schreibgeschuetzt) {
+      box.textContent = 'Dieser Chat ist abgeschlossen. Der Verlauf bleibt lesbar.';
+      box.hidden = false;
+      return;
+    }
+    // Nach der Übergabe ist die KI-Phase beendet, aber noch kein Mitarbeiter
+    // zugeordnet: Der Kunde wartet auf die Übernahme.
+    if (anfrage && anfrage.status === 'wartet_auf_mitarbeiter') {
+      box.textContent = 'Deine Anfrage wartet auf einen Mitarbeiter.';
+      box.hidden = false;
+      return;
+    }
+    if (chat.phase === 'mitarbeiter') {
+      box.textContent = 'Ein Mitarbeiter ist dem Chat beigetreten.';
       box.hidden = false;
     }
   }
@@ -365,9 +450,16 @@
       var kopf = erzeuge('div', 'chat-zusammenfassung-status');
       kopf.appendChild(statusBadge(anfrage.status));
       box.appendChild(kopf);
-      var hinweis = (anfrage.status === 'wartet_auf_kunde')
-        ? 'Unser GCP-Team hat eine Rückfrage – bitte antworte unten im Chat.'
-        : 'Deine Anfrage liegt beim GCP-Team. Du wirst benachrichtigt, sobald es Neuigkeiten gibt.';
+      var hinweis;
+      if (anfrage.status === 'wartet_auf_kunde') {
+        hinweis = 'Unser GCP-Team hat eine Rückfrage – bitte antworte unten im Chat.';
+      } else if (anfrage.status === 'abgeschlossen' || anfrage.status === 'abgebrochen') {
+        hinweis = 'Diese Anfrage ist abgeschlossen. Der Verlauf bleibt lesbar.';
+      } else if (anfrage.status === 'wartet_auf_mitarbeiter') {
+        hinweis = 'Deine Anfrage liegt beim GCP-Team. Ein Mitarbeiter übernimmt sie in Kürze.';
+      } else {
+        hinweis = 'Ein Mitarbeiter des GCP-Teams bearbeitet deine Anfrage.';
+      }
       box.appendChild(erzeuge('p', 'muted', hinweis));
       return;
     }
@@ -413,7 +505,7 @@
     if (chat.schreibgeschuetzt) {
       form.hidden = true;
       readonly.hidden = false;
-      readonly.textContent = 'Diese Anfrage wurde an unser GCP-Team übergeben und ist nur noch lesbar.';
+      readonly.textContent = 'Diese Anfrage ist abgeschlossen und nur noch lesbar.';
     } else {
       form.hidden = false;
       readonly.hidden = true;
@@ -730,10 +822,52 @@
       .then(function () { window.location.assign('/login'); });
   }
 
+  /* ===== Echtzeit (SSE-Brücke) ===== */
+
+  function aktualisiereNachAenderung() {
+    if (realtimeTimer) return;
+    realtimeTimer = window.setTimeout(function () {
+      realtimeTimer = null;
+      if (aktuellerChatId) ladeChat(aktuellerChatId);
+      ladeChats();
+      if (aktuellerBereich === 'fahrzeuge') ladeFahrzeuge();
+      if (aktuellerBereich === 'profil') ladeUebersicht();
+    }, 400);
+  }
+
+  function starteRealtime() {
+    if (typeof window.EventSource !== 'function') return;
+    try {
+      realtimeQuelle = new EventSource('/api/realtime/stream');
+    } catch (e) {
+      return;
+    }
+
+    realtimeQuelle.addEventListener('aenderung', aktualisiereNachAenderung);
+
+    // Nach jedem (Wieder-)Aufbau einmal vollständig nachladen – Fallback,
+    // falls zwischenzeitlich Ereignisse verloren gegangen sind.
+    realtimeQuelle.addEventListener('bereit', function () {
+      ladeChats();
+      if (aktuellerChatId) ladeChat(aktuellerChatId);
+    });
+
+    realtimeQuelle.addEventListener('error', function () {
+      // EventSource verbindet sich mit dem gesetzten "retry" automatisch neu;
+      // zusätzlich beim nächsten Aufbau aus der DB nachladen (siehe "bereit").
+    });
+
+    window.addEventListener('beforeunload', function () {
+      if (realtimeQuelle) realtimeQuelle.close();
+    });
+  }
+
   /* ===== Start ===== */
 
   function starte() {
     document.getElementById('scanBtn').addEventListener('click', oeffneScan);
+    var scanBtn2 = document.getElementById('scanBtn2');
+    if (scanBtn2) scanBtn2.addEventListener('click', oeffneScan);
     document.getElementById('scanSchliessen').addEventListener('click', schliesseScan);
     document.getElementById('scanKameraBtn').addEventListener('click', function () {
       document.getElementById('scanKamera').click();
@@ -775,6 +909,13 @@
     document.getElementById('logoutBtn').addEventListener('click', abmelden);
     document.getElementById('chatZurueck').addEventListener('click', schliesseChat);
 
+    var navKnoepfe = document.querySelectorAll('#kundenNav .kunden-nav-btn');
+    for (var n = 0; n < navKnoepfe.length; n++) {
+      navKnoepfe[n].addEventListener('click', function () {
+        zeigeBereich(this.getAttribute('data-bereich'));
+      });
+    }
+
     document.getElementById('chatForm').addEventListener('submit', function (e) {
       e.preventDefault();
       sendeNachricht();
@@ -794,11 +935,14 @@
         var name = json.name || 'Kundin/Kunde';
         setzeText('kundeName', name);
         setzeText('kundeNameGross', name);
+        setzeText('kundeProfilName', name);
         setzeText('kundeMail', json.email || 'Keine E-Mail hinterlegt');
 
+        zeigeBereich('start');
         ladeFahrzeuge();
         ladeChats();
         ladeUebersicht();
+        starteRealtime();
       })
       .catch(function () {
         window.location.assign('/login');

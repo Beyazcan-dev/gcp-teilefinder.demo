@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import OpenAI from 'openai';
 import { authRouter, authentifiziere, nurApi, istSchemaFehler, datenbankHinweis } from './lib/auth.js';
 import { chatRouter } from './lib/chat.js';
+import { realtimeRouter } from './lib/realtime.js';
 import { supabaseAdmin, supabaseKonfiguriert, ROLLEN, logAuthErr } from './lib/supabase.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -33,6 +34,11 @@ app.use(authRouter);
 // KI-Chat (Kunden) und Anfragen-Dashboard (Mitarbeiter). Nutzt Gemini
 // ausschließlich serverseitig; OCR/NVIDIA/Katalog bleiben unberührt.
 app.use(chatRouter);
+
+// Echtzeit-Brücke: Supabase Realtime wird serverseitig im Namen des Nutzers
+// abonniert und als Server-Sent-Events an den Browser weitergegeben. Der
+// Browser erhält dabei keinen Supabase-Schlüssel.
+app.use(realtimeRouter);
 
 /* ============================================================
    Konfiguration (ausschließlich serverseitig)

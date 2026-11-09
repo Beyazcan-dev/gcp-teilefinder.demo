@@ -46,36 +46,62 @@
       </div>
     </header>
 
-    <!-- ===== Startbereich: Fahrzeug wählen, Chats starten, letzte Chats ===== -->
-    <div id="bereichStart">
+    <!-- ===== Kunden-Navigation ===== -->
+    <nav id="kundenNav" class="kunden-nav" aria-label="Bereiche">
+      <button class="kunden-nav-btn is-active" type="button" data-bereich="start">Übersicht</button>
+      <button class="kunden-nav-btn" type="button" data-bereich="fahrzeuge">Fahrzeuge</button>
+      <button class="kunden-nav-btn" type="button" data-bereich="chats">
+        Chats<span id="navChatsBadge" class="kunden-nav-badge" hidden></span>
+      </button>
+      <button class="kunden-nav-btn" type="button" data-bereich="profil">Profil</button>
+    </nav>
+
+    <!-- ===== Übersicht / Start ===== -->
+    <div id="bereichStart" class="bereich-panel">
       <section class="panel portal-panel" aria-labelledby="willkommenTitel">
         <h2 id="willkommenTitel" class="portal-titel">Willkommen</h2>
         <p id="kundeNameGross" class="portal-name">…</p>
-        <p id="kundeMail" class="portal-mail">…</p>
-      </section>
-
-      <section class="panel portal-panel" aria-labelledby="anfrageTitel">
-        <h2 id="anfrageTitel" class="portal-titel">Teileanfrage starten</h2>
-        <p class="portal-leer">Scanne deinen Fahrzeugschein und beschreibe danach im Chat, welches Teil du benötigst.</p>
+        <p class="portal-leer">Scanne deinen Fahrzeugschein und beschreibe danach im Chat, welches Teil du benötigst. Ein Mitarbeiter des GCP-Teams hilft dir anschließend persönlich weiter.</p>
 
         <div class="portal-scan">
           <button id="scanBtn" class="btn btn-primary btn-large" type="button">Fahrzeugschein scannen</button>
           <p class="portal-scan-hinweis">Kamera am Handy oder Bild-Upload am PC. Das Bild wird nur zur Erkennung verarbeitet und nicht dauerhaft gespeichert.</p>
         </div>
 
-        <p class="detail-untertitel">Gespeicherte Fahrzeuge</p>
-        <div id="fahrzeugAuswahl" class="karten-liste"></div>
-        <p id="fahrzeugLeer" class="leer-hinweis" hidden>Noch kein Fahrzeug gespeichert. Scanne oben deinen Fahrzeugschein.</p>
         <p id="anfrageFehler" class="auth-fehler" role="alert" hidden></p>
       </section>
+    </div>
 
+    <!-- ===== Fahrzeuge ===== -->
+    <div id="bereichFahrzeuge" class="bereich-panel" hidden>
+      <section class="panel portal-panel" aria-labelledby="fahrzeugeTitel">
+        <div class="detail-kopf">
+          <h2 id="fahrzeugeTitel" class="portal-titel">Meine Fahrzeuge</h2>
+          <button id="scanBtn2" class="btn btn-ghost" type="button">Fahrzeug hinzufügen</button>
+        </div>
+        <div id="fahrzeugeListe" class="karten-liste"></div>
+        <p id="fahrzeugeLeer" class="leer-hinweis" hidden>Noch kein Fahrzeug gespeichert. Füge oben deinen Fahrzeugschein hinzu.</p>
+      </section>
+    </div>
+
+    <!-- ===== Chats ===== -->
+    <div id="bereichChats" class="bereich-panel" hidden>
       <section class="panel portal-panel" aria-labelledby="chatsTitel">
-        <h2 id="chatsTitel" class="portal-titel">Letzte Chats</h2>
+        <h2 id="chatsTitel" class="portal-titel">Meine Chats</h2>
         <div id="chatsListe" class="karten-liste"></div>
         <p id="chatsLeer" class="leer-hinweis">Noch keine Chats vorhanden.</p>
       </section>
+    </div>
 
-      <section class="panel portal-panel" aria-label="Eigene Übersicht">
+    <!-- ===== Profil / Konto ===== -->
+    <div id="bereichProfil" class="bereich-panel" hidden>
+      <section class="panel portal-panel" aria-labelledby="profilTitel">
+        <h2 id="profilTitel" class="portal-titel">Profil &amp; Konto</h2>
+        <div class="detail-liste">
+          <div class="row"><span class="label">Name</span><span class="value" id="kundeProfilName">…</span></div>
+          <div class="row"><span class="label">E-Mail</span><span class="value" id="kundeMail">…</span></div>
+          <div class="row"><span class="label">Rolle</span><span class="value">Kunde</span></div>
+        </div>
         <div class="portal-zaehler">
           <div class="portal-zaehler-item">
             <span class="portal-zaehler-value" id="portalFahrzeuge">0</span>
@@ -91,7 +117,7 @@
 
     <!-- ===== Chat-Ansicht ===== -->
     <section id="bereichChat" class="panel portal-panel" aria-labelledby="chatTitel" hidden>
-      <button id="chatZurueck" class="btn btn-ghost" type="button">Zurück zur Übersicht</button>
+      <button id="chatZurueck" class="btn btn-ghost" type="button">Zurück</button>
       <h2 id="chatTitel" class="portal-titel">Chat</h2>
       <div id="chatFahrzeug" class="chat-kontext" hidden></div>
       <p id="chatStatusHinweis" class="hinweis-box" role="status" hidden></p>

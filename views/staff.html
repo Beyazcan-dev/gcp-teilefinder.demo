@@ -83,6 +83,18 @@
     <section id="tab-chats" class="tab-section" role="tabpanel" hidden>
       <h2>Chats / Anfragen</h2>
       <p id="chatsNeu" class="neu-hinweis" role="status" hidden></p>
+
+      <div class="chat-filter">
+        <div class="field">
+          <label for="chatSuche">Suche (Kunde, Fahrzeug, FIN)</label>
+          <input id="chatSuche" class="auth-input" type="search" placeholder="Name, Fahrzeug oder FIN" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="chatFilterStatus">Status</label>
+          <select id="chatFilterStatus" class="status-select"></select>
+        </div>
+      </div>
+
       <div id="chatsListe" class="karten-liste"></div>
       <p id="chatsLeer" class="leer-hinweis">Noch keine übergebenen Anfragen vorhanden.</p>
 
@@ -102,9 +114,15 @@
           <div class="row"><span class="label">Erstellt</span><span class="value" id="anfrageErstellt">–</span></div>
           <div class="row"><span class="label">Letzte Aktivität</span><span class="value" id="anfrageAktualisiert">–</span></div>
           <div class="row"><span class="label">Status</span><span class="value" id="anfrageStatusWert">–</span></div>
+          <div class="row"><span class="label">Übernommen von</span><span class="value" id="anfrageUebernommenVon">–</span></div>
         </div>
 
         <p id="anfrageDetailFehler" class="auth-fehler" role="alert" hidden></p>
+
+        <div id="anfrageUebernahmeBox" class="uebernahme-box" hidden>
+          <p id="anfrageUebernahmeHinweis" class="muted"></p>
+          <button id="anfrageUebernehmen" class="btn btn-primary" type="button">Chat übernehmen</button>
+        </div>
 
         <div class="detail-notiz">
           <label class="detail-notiz-label" for="anfrageStatusSelect">Status ändern</label>
@@ -116,6 +134,17 @@
         <h4 class="detail-untertitel">Chatverlauf</h4>
         <div id="anfrageVerlauf" class="chat-verlauf"></div>
         <p id="anfrageVerlaufLeer" class="leer-hinweis" hidden>Kein Chatverlauf vorhanden.</p>
+
+        <form id="anfrageAntwortForm" class="chat-eingabe">
+          <label class="detail-notiz-label" for="anfrageAntwortText">Antwort an den Kunden</label>
+          <textarea id="anfrageAntwortText" rows="2" placeholder="Nachricht an den Kunden …"></textarea>
+          <p id="anfrageAntwortFehler" class="auth-fehler" role="alert" hidden></p>
+          <div class="chat-eingabe-aktionen">
+            <button id="anfrageSenden" class="btn btn-primary" type="submit">Senden</button>
+            <button id="anfrageAbschliessen" class="btn btn-ghost" type="button">Chat abschließen</button>
+          </div>
+        </form>
+        <p id="anfrageAntwortHinweis" class="hinweis-box" role="status" hidden></p>
       </div>
     </section>
 
