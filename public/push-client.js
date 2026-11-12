@@ -112,8 +112,8 @@
       }
       return holeJson('/api/push/public-key').then(function (r) {
         var key = (r.json && r.json.key) || '';
-        if (!r.json || !r.json.enabled || !key) {
-          setzeStatus('Benachrichtigungen sind derzeit nicht verfügbar.');
+        if (!r.json || r.json.enabled !== true || !key) {
+          meldeProblem(r);
           return null;
         }
         return erzeugeUndMeldeSubscription(key).then(function () {
@@ -126,13 +126,32 @@
     });
   }
 
+  // Zeigt die KONKRETE Ursache an, statt jeden Fehler als "nicht verfügbar"
+  // zu maskieren. Der Button bleibt sichtbar, damit die Aktion wiederholbar ist.
+  function meldeProblem(r) {
+    var status = r && typeof r.status === 'number' ? r.status : 0;
+    if (status === 0) {
+      setzeStatus('Benachrichtigungen konnten nicht geladen werden (keine Verbindung). Bitte Seite neu laden.');
+    } else if (status === 401) {
+      setzeStatus('Für Benachrichtigungen bitte erneut anmelden (Sitzung abgelaufen).');
+    } else if (status === 404) {
+      setzeStatus('Der Server kennt die Benachrichtigungs-Route nicht – Server bitte neu starten.');
+    } else if (status === 503) {
+      setzeStatus('Benachrichtigungen sind am Server nicht bereit.');
+    } else if (r && r.json && r.json.enabled === false) {
+      setzeStatus('Benachrichtigungen sind am Server nicht konfiguriert (VAPID-Schlüssel fehlen).');
+    } else {
+      setzeStatus('Benachrichtigungen sind derzeit nicht verfügbar (HTTP ' + status + ').');
+    }
+    zeigeButton(true, 'Benachrichtigungen aktivieren');
+  }
+
   // Beim Laden prüfen: Falls bereits erlaubt, Subscription erneut an den Server
   // melden (aktualisiert z. B. ein abgelaufenes last_seen/updated_at).
   function pruefeStatus() {
     return holeJson('/api/push/public-key').then(function (r) {
-      if (!r.json || !r.json.enabled) {
-        setzeStatus('Benachrichtigungen sind derzeit nicht verfügbar.');
-        zeigeButton(false);
+      if (!r.json || r.json.enabled !== true || !r.json.key) {
+        meldeProblem(r);
         return;
       }
       if (Notification.permission === 'granted') {
@@ -151,7 +170,7 @@
       zeigeButton(true, 'Benachrichtigungen aktivieren');
       setzeStatus('Aktiviere Benachrichtigungen, um neue Nachrichten sofort zu erhalten.');
     }).catch(function () {
-      zeigeButton(true, 'Benachrichtigungen aktivieren');
+      meldeProblem({ status: 0 });
     });
   }
 
