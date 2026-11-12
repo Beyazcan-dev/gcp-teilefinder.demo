@@ -835,44 +835,52 @@
   }
 }
 
-/* ===== Kundenportal: Navigation ===== */
+/* ===== Kundenportal: Navigation =====
+   Identisches Verhalten wie die Mitarbeiter-Reiter (.tab-nav/.tab-btn):
+   eine Zeile, horizontal scrollbar, gleichmäßige Pill-Buttons. */
 
 .kunden-nav {
   display: flex;
   gap: 8px;
-  flex-wrap: wrap;
-  margin: 18px 0 4px;
-  padding: 6px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid var(--glass-border);
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 20px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.kunden-nav::-webkit-scrollbar {
+  display: none;
 }
 
 .kunden-nav-btn {
   position: relative;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   min-height: 42px;
-  padding: 8px 16px;
-  border-radius: 10px;
-  border: 1px solid transparent;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border-strong);
   background: transparent;
   color: var(--text-dim);
   font-family: inherit;
   font-size: 0.9rem;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background 0.25s var(--ease), color 0.25s var(--ease), border-color 0.25s var(--ease);
+  transition: color 0.25s var(--ease), border-color 0.25s var(--ease),
+              background 0.25s var(--ease), box-shadow 0.25s var(--ease);
 }
 
 .kunden-nav-btn:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(167, 139, 250, 0.5);
 }
 
 .kunden-nav-btn.is-active {
-  color: var(--text);
-  background: linear-gradient(135deg, rgba(139, 92, 246, 0.28), rgba(59, 130, 246, 0.28));
-  border-color: rgba(167, 139, 250, 0.4);
+  color: #fff;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.35), rgba(59, 130, 246, 0.35));
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.18);
 }
 
 .kunden-nav-badge {
