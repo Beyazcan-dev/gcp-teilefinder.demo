@@ -349,6 +349,7 @@
     var detail = document.getElementById('anfrageDetail');
     if (uebersicht) uebersicht.hidden = imChat;
     if (detail) detail.hidden = !imChat;
+    if (!imChat && window.GCPPush) window.GCPPush.beendeChat();
     if (imChat && detail && typeof detail.scrollIntoView === 'function') {
       detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -406,6 +407,10 @@
   function zeichneAnfrageDetail(json) {
     var a = json.anfrage || {};
     var fzg = json.fahrzeug || {};
+
+    // Präsenz melden: dieser Chat ist beim Mitarbeiter aktiv geöffnet
+    // (verhindert Push, solange er mitliest).
+    if (a.chatSessionId && window.GCPPush) window.GCPPush.meldeOffenenChat(a.chatSessionId);
 
     setzeDetail('anfrageTitel', json.titel || a.category || 'Teileanfrage');
     var kundeName = json.kunde ? json.kunde.name : '';
@@ -1177,6 +1182,12 @@
         // Neue-Anfragen-Zähler sofort füllen und per Echtzeit aktuell halten.
         ladeChats();
         starteRealtime();
+        // Benachrichtigungen (Service Worker + Subscription) initialisieren.
+        if (window.GCPPush) window.GCPPush.init();
+
+        // Über eine Benachrichtigung geöffnet? Dann direkt diese Anfrage zeigen.
+        var anfrageAusLink = new URLSearchParams(window.location.search).get('anfrage');
+        if (anfrageAusLink) oeffneAnfrage(anfrageAusLink);
       })
       .catch(function () {
         window.location.assign('/login');

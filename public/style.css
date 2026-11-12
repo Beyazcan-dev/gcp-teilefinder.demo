@@ -1585,3 +1585,23 @@ body {
     font-size: 1.2rem;
   }
 }
+
+/* ===== Benachrichtigungen (Web-Push) ===== */
+.push-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--glass-border);
+}
+
+.push-box .muted {
+  margin: 0;
+}
+
+.push-box .btn {
+  width: auto;
+}
+

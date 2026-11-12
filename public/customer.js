@@ -163,6 +163,7 @@
 
     // Chat-Ansicht verlassen, wenn in einen Navigationsbereich gewechselt wird.
     document.getElementById('bereichChat').hidden = true;
+    if (window.GCPPush) window.GCPPush.beendeChat();
 
     BEREICHE.forEach(function (teil) {
       var panel = document.getElementById('bereich' + teil.charAt(0).toUpperCase() + teil.slice(1));
@@ -377,6 +378,9 @@
 
   function oeffneChat(id) {
     aktuellerChatId = id;
+    // Präsenz melden: der Kunde hat genau diesen Chat aktiv geöffnet. Dadurch
+    // unterbleibt ein Push, solange er mitliest.
+    if (window.GCPPush) window.GCPPush.meldeOffenenChat(id);
     // Alle Navigationsbereiche ausblenden, Chat-Ansicht einblenden.
     BEREICHE.forEach(function (teil) {
       var panel = document.getElementById('bereich' + teil.charAt(0).toUpperCase() + teil.slice(1));
@@ -1070,6 +1074,12 @@
         ladeChats();
         ladeUebersicht();
         starteRealtime();
+        // Benachrichtigungen (Service Worker + Subscription) initialisieren.
+        if (window.GCPPush) window.GCPPush.init();
+
+        // Über eine Benachrichtigung geöffnet? Dann direkt diesen Chat zeigen.
+        var chatAusLink = new URLSearchParams(window.location.search).get('chat');
+        if (chatAusLink) oeffneChat(chatAusLink);
       })
       .catch(function () {
         window.location.assign('/login');

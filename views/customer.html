@@ -112,6 +112,12 @@
             <span class="portal-zaehler-label">Übergebene Anfragen</span>
           </div>
         </div>
+
+        <div class="push-box">
+          <p class="muted">Aktiviere Benachrichtigungen, damit du neue Nachrichten von unserem Team sofort mitbekommst – auch wenn du den Chat gerade nicht geöffnet hast.</p>
+          <button id="pushBtn" class="btn btn-ghost" type="button" hidden>Benachrichtigungen aktivieren</button>
+          <p id="pushStatus" class="muted" role="status"></p>
+        </div>
       </section>
     </div>
 
@@ -246,6 +252,7 @@
     <footer class="app-footer">Made by Beyaz Can Tilki</footer>
   </main>
 
+  <script src="/push-client.js"></script>
   <script src="/customer.js"></script>
 </body>
 </html>

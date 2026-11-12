@@ -77,6 +77,12 @@
         </div>
       </div>
       <p id="kpiHinweis" class="auth-fehler" role="alert" hidden></p>
+
+      <div class="push-box">
+        <p class="muted">Aktiviere Benachrichtigungen, damit neue Kundenanfragen und Nachrichten sofort erscheinen – auch wenn der Chat gerade nicht geöffnet ist.</p>
+        <button id="pushBtn" class="btn btn-ghost" type="button" hidden>Benachrichtigungen aktivieren</button>
+        <p id="pushStatus" class="muted" role="status"></p>
+      </div>
     </section>
 
     <!-- ===== Reiter: Chats ===== -->
@@ -236,6 +242,7 @@
     <footer class="app-footer">Made by Beyaz Can Tilki</footer>
   </main>
 
+  <script src="/push-client.js"></script>
   <script src="/staff.js"></script>
 </body>
 </html>

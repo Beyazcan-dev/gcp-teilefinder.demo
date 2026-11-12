@@ -7,6 +7,7 @@ import OpenAI from 'openai';
 import { authRouter, authentifiziere, nurApi, istSchemaFehler, datenbankHinweis } from './lib/auth.js';
 import { chatRouter, raeumeEntwuerfeAuf } from './lib/chat.js';
 import { realtimeRouter } from './lib/realtime.js';
+import { pushRouter } from './lib/push.js';
 import { supabaseAdmin, supabaseKonfiguriert, ROLLEN, logAuthErr } from './lib/supabase.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,11 @@ app.use(chatRouter);
 // abonniert und als Server-Sent-Events an den Browser weitergegeben. Der
 // Browser erhält dabei keinen Supabase-Schlüssel.
 app.use(realtimeRouter);
+
+// Web-Push: Subscription-Verwaltung und Präsenz (welcher Chat ist offen).
+// Der private VAPID-Schlüssel bleibt serverseitig; ins Frontend gelangt nur der
+// öffentliche Schlüssel.
+app.use(pushRouter);
 
 /* ============================================================
    Konfiguration (ausschließlich serverseitig)
