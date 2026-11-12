@@ -86,6 +86,49 @@
     return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
   }
 
+  // Nur die Uhrzeit – wie in gängigen Messengern bei Nachrichten üblich.
+  function formatiereZeitKurz(wert) {
+    if (!wert) return '';
+    var d = new Date(wert);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function tagSchluessel(wert) {
+    var d = new Date(wert);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  }
+
+  // Tagestrenner zwischen Nachrichten ("Heute", "Gestern", sonst Datum).
+  function tagLabel(wert) {
+    var d = new Date(wert);
+    if (isNaN(d.getTime())) return '';
+    if (tagSchluessel(wert) === tagSchluessel(new Date())) return 'Heute';
+    if (tagSchluessel(wert) === tagSchluessel(new Date(Date.now() - 86400000))) return 'Gestern';
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: 'long', year: 'numeric' });
+  }
+
+  // Kompakte Zeitangabe für die Chatliste: heute Uhrzeit, sonst Datum.
+  function formatiereListeZeit(wert) {
+    if (!wert) return '';
+    var d = new Date(wert);
+    if (isNaN(d.getTime())) return '';
+    if (tagSchluessel(wert) === tagSchluessel(new Date())) return formatiereZeitKurz(wert);
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+  }
+
+  function avatarKnoten(quelle) {
+    var t = String(quelle || '?').trim();
+    return erzeuge('span', 'chat-avatar', t ? t.charAt(0).toUpperCase() : '?');
+  }
+
+  // Immer bis zur neuesten Nachricht scrollen (mittlerer Bereich des Fensters).
+  function scrolleAnfrageNachUnten() {
+    var mitte = document.getElementById('anfrageMitte');
+    if (mitte) mitte.scrollTop = mitte.scrollHeight;
+  }
+
   function zeile(label, wert, mono) {
     var row = erzeuge('div', 'row');
     row.appendChild(erzeuge('span', 'label', label));
@@ -184,6 +227,73 @@
     return karte;
   }
 
+  // Vorschauzeile für die Chatliste (letzte Nachricht, sonst Teilewunsch).
+  function vorschauText(a) {
+    if (a.vorschau) {
+      var prefix = a.letzteRolle === 'staff'
+        ? 'Du: '
+        : (a.letzteRolle === 'assistant' ? 'GCP Assistent: ' : (a.letzteRolle === 'system' ? '' : 'Kunde: '));
+      return prefix + a.vorschau;
+    }
+    return teilewunsch(a) || '';
+  }
+
+  // Listeneintrag im Messenger-Stil. Die Zeile selbst öffnet den Chat,
+  // ein zusätzlicher Button übernimmt ihn direkt (solange nicht übernommen).
+  function chatListeEintrag(a) {
+    var eintrag = erzeuge('div', 'chat-listeneintrag' + ((a.neu || a.ungelesen > 0) ? ' chat-listeneintrag--neu' : ''));
+    eintrag.setAttribute('role', 'button');
+    eintrag.tabIndex = 0;
+
+    eintrag.appendChild(avatarKnoten(a.kundeName || a.fahrzeugTitel || a.title));
+
+    var mitte = erzeuge('div', 'chat-liste-mitte');
+
+    var zeileOben = erzeuge('div', 'chat-liste-zeile');
+    zeileOben.appendChild(erzeuge('span', 'chat-liste-titel', a.fahrzeugTitel || a.title || 'Teileanfrage'));
+    zeileOben.appendChild(erzeuge('span', 'chat-liste-zeit', formatiereListeZeit(a.letzteZeit || a.aktualisiert || a.erstellt || a.created_at)));
+    mitte.appendChild(zeileOben);
+
+    var nameZeile = erzeuge('div', 'chat-liste-zeile');
+    nameZeile.appendChild(erzeuge('span', 'chat-liste-sub', a.kundeName || 'Kunde'));
+    mitte.appendChild(nameZeile);
+
+    var vorschau = vorschauText(a);
+    if (vorschau) mitte.appendChild(erzeuge('div', 'chat-liste-vorschau', vorschau));
+
+    var unten = erzeuge('div', 'chat-liste-unten');
+    var links = erzeuge('div', 'chat-liste-zeile');
+    links.appendChild(statusBadge(a.status));
+    if (a.neu) links.appendChild(erzeuge('span', 'status-badge status-neu', 'Neu'));
+    unten.appendChild(links);
+    if (a.ungelesen > 0) unten.appendChild(erzeuge('span', 'chat-ungelesen', String(a.ungelesen)));
+    mitte.appendChild(unten);
+
+    eintrag.appendChild(mitte);
+
+    if (a.chatSessionId && !a.uebernommenVon && !a.schreibgeschuetzt) {
+      var aktion = erzeuge('div', 'chat-liste-aktion');
+      var uebernehmen = erzeuge('button', 'btn btn-primary', 'Übernehmen');
+      uebernehmen.type = 'button';
+      uebernehmen.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        oeffneUndUebernehme(a.id);
+      });
+      aktion.appendChild(uebernehmen);
+      eintrag.appendChild(aktion);
+    }
+
+    function oeffnen() { oeffneAnfrage(a.id); }
+    eintrag.addEventListener('click', oeffnen);
+    eintrag.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        oeffnen();
+      }
+    });
+    return eintrag;
+  }
+
   // Verbindliche Event-Typen aus sql/schema.sql
   var EREIGNIS_LABELS = {
     anfrage_erstellt: 'Anfrage erstellt',
@@ -233,29 +343,31 @@
 
   var aktuellerAnfrageId = null;
 
+  // Zwischen Liste und offenem Chat-Fenster umschalten.
+  function setzeChatAnsicht(imChat) {
+    var uebersicht = document.getElementById('chatsUebersicht');
+    var detail = document.getElementById('anfrageDetail');
+    if (uebersicht) uebersicht.hidden = imChat;
+    if (detail) detail.hidden = !imChat;
+    if (imChat && detail && typeof detail.scrollIntoView === 'function') {
+      detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
   function oeffneAnfrage(id) {
     aktuellerAnfrageId = id;
     // Detailansicht liegt im Chats-Reiter – diesen zuerst aktivieren.
     aktiviereBereich('chats');
-    var detail = document.getElementById('anfrageDetail');
-    detail.hidden = false;
-    ladeAnfrageDetail(id).then(function () {
-      if (typeof detail.scrollIntoView === 'function') {
-        detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    });
+    setzeChatAnsicht(true);
+    ladeAnfrageDetail(id);
   }
 
   // Aus der Liste heraus öffnen und sofort verbindlich übernehmen.
   function oeffneUndUebernehme(id) {
     aktuellerAnfrageId = id;
     aktiviereBereich('chats');
-    var detail = document.getElementById('anfrageDetail');
-    detail.hidden = false;
+    setzeChatAnsicht(true);
     ladeAnfrageDetail(id).then(function () {
-      if (typeof detail.scrollIntoView === 'function') {
-        detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
       return uebernehmeChat();
     });
   }
@@ -296,7 +408,14 @@
     var fzg = json.fahrzeug || {};
 
     setzeDetail('anfrageTitel', json.titel || a.category || 'Teileanfrage');
-    setzeDetail('anfrageKunde', json.kunde ? json.kunde.name : 'Unbekannt');
+    var kundeName = json.kunde ? json.kunde.name : '';
+    setzeDetail('anfrageUntertitel', kundeName || 'Kunde');
+    setzeDetail('anfrageKunde', kundeName || 'Unbekannt');
+    var av = document.getElementById('anfrageAvatar');
+    if (av) {
+      var basisText = String(kundeName || json.titel || 'K').trim();
+      av.textContent = (basisText.charAt(0) || 'K').toUpperCase();
+    }
     setzeDetail('anfrageFahrzeug', json.titel || [fzg.make, fzg.model, fzg.variant].filter(Boolean).join(' '));
     setzeDetail('anfrageFin', fzg.fin);
     setzeDetail('anfrageHsnTsn', [fzg.hsn, fzg.tsn].filter(Boolean).join(' / '));
@@ -339,10 +458,17 @@
       return;
     }
     leer.hidden = true;
+    var letzterTag = '';
     for (var i = 0; i < nachrichten.length; i++) {
-      verlauf.appendChild(nachrichtBlase(nachrichten[i]));
+      var m = nachrichten[i];
+      var tag = m.zeit ? tagSchluessel(m.zeit) : '';
+      if (tag && tag !== letzterTag) {
+        verlauf.appendChild(erzeuge('span', 'chat-trenner', tagLabel(m.zeit)));
+        letzterTag = tag;
+      }
+      verlauf.appendChild(nachrichtBlase(m));
     }
-    verlauf.scrollTop = verlauf.scrollHeight;
+    scrolleAnfrageNachUnten();
   }
 
   // Übernahmebereich: Button zum Übernehmen oder Hinweis, wer bereits übernommen hat.
@@ -410,8 +536,16 @@
     var blase = erzeuge('div', klassen);
     blase.appendChild(erzeuge('span', 'chat-blase-rolle', rolle));
     blase.appendChild(erzeuge('p', 'chat-blase-text', m.text || ''));
-    if (m.zeit) blase.appendChild(erzeuge('span', 'chat-blase-zeit', formatiereDatum(m.zeit)));
+    if (m.zeit) blase.appendChild(erzeuge('span', 'chat-blase-zeit', formatiereZeitKurz(m.zeit)));
     return blase;
+  }
+
+  // Eingabefeld an den Textinhalt anpassen (wächst bis zu einer Höchstgrenze).
+  function passeAntwortAn() {
+    var feld = document.getElementById('anfrageAntwortText');
+    if (!feld) return;
+    feld.style.height = 'auto';
+    feld.style.height = Math.min(feld.scrollHeight, 150) + 'px';
   }
 
   function fuellStatusSelect() {
@@ -525,6 +659,7 @@
         var json = r.json || {};
         if (r.status === 200 && json.ok) {
           feld.value = '';
+          passeAntwortAn();
           return ladeAnfrageDetail(aktuellerAnfrageId).then(function () { return ladeChats(); });
         }
         zeigeAntwortFehler(json.fehler || 'Die Nachricht konnte nicht gesendet werden.');
@@ -591,6 +726,8 @@
         b.btn.setAttribute('aria-selected', aktiv ? 'true' : 'false');
       }
     });
+    // Beim Wechsel in den Chats-Reiter immer die Liste zeigen.
+    if (name === 'chats') setzeChatAnsicht(false);
     var ziel = bereiche[name];
     if (ziel && !ziel.geladen) {
       ziel.geladen = true;
@@ -676,7 +813,7 @@
         } else {
           leer.hidden = true;
           for (var i = 0; i < anfragen.length; i++) {
-            liste.appendChild(anfrageKarte(anfragen[i]));
+            liste.appendChild(chatListeEintrag(anfragen[i]));
           }
         }
 
@@ -988,7 +1125,7 @@
     fuellStatusSelect();
     fuellFilterSelect();
     document.getElementById('anfrageDetailZurueck').addEventListener('click', function () {
-      document.getElementById('anfrageDetail').hidden = true;
+      setzeChatAnsicht(false);
       aktuellerAnfrageId = null;
     });
     document.getElementById('anfrageStatusSelect').addEventListener('change', speichereStatus);
@@ -997,6 +1134,16 @@
     document.getElementById('anfrageAntwortForm').addEventListener('submit', function (e) {
       e.preventDefault();
       sendeAntwort();
+    });
+
+    // Messenger-Verhalten: Enter sendet, Umschalt+Enter macht einen Zeilenumbruch.
+    var antwortFeld = document.getElementById('anfrageAntwortText');
+    antwortFeld.addEventListener('input', passeAntwortAn);
+    antwortFeld.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendeAntwort();
+      }
     });
 
     // Filter und Suche im Chats-Reiter (mit kleiner Verzögerung bei der Suche).

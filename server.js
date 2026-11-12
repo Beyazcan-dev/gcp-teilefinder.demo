@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import OpenAI from 'openai';
 import { authRouter, authentifiziere, nurApi, istSchemaFehler, datenbankHinweis } from './lib/auth.js';
-import { chatRouter } from './lib/chat.js';
+import { chatRouter, raeumeEntwuerfeAuf } from './lib/chat.js';
 import { realtimeRouter } from './lib/realtime.js';
 import { supabaseAdmin, supabaseKonfiguriert, ROLLEN, logAuthErr } from './lib/supabase.js';
 
@@ -2320,6 +2320,29 @@ function uebersetzeFehler(err) {
   if (/abgebrochen/i.test(message)) return 'Vorgang abgebrochen.';
   return 'Antwort konnte nicht ausgewertet werden.';
 }
+
+/* ============================================================
+   Aufräumen: Chat-Entwürfe (nicht übergebene Sitzungen)
+   ------------------------------------------------------------
+   Wird eine Anfrage gestartet, aber nie an das GCP-Team übergeben,
+   bleibt eine Chat-Sitzung als Entwurf liegen. Solche Entwürfe werden
+   nach DRAFT_TTL_MINUTES (Standard 30) ohne Aktivität automatisch
+   entfernt. Die Fremdschlüssel-Kaskade löscht Nachrichten und den
+   Anfrage-Entwurf mit; das Fahrzeug des Kunden bleibt im Sortiment.
+   ============================================================ */
+
+const ENTWURF_PRUEFUNG_MS = Number(process.env.DRAFT_CLEANUP_INTERVAL_MS || 5 * 60 * 1000);
+
+const entwurfTimer = setInterval(() => {
+  raeumeEntwuerfeAuf().catch(() => { /* Fehler werden im Modul protokolliert */ });
+}, ENTWURF_PRUEFUNG_MS);
+if (typeof entwurfTimer.unref === 'function') entwurfTimer.unref();
+
+// Einmaliger Lauf kurz nach dem Start (erledigt Altbestände).
+const entwurfStart = setTimeout(() => {
+  raeumeEntwuerfeAuf().catch(() => { /* siehe oben */ });
+}, 15 * 1000);
+if (typeof entwurfStart.unref === 'function') entwurfStart.unref();
 
 app.listen(PORT, () => {
   console.log(`GCP Teilefinder läuft unter http://localhost:${PORT}`);

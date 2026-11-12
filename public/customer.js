@@ -69,6 +69,42 @@
     return row;
   }
 
+  // Nur die Uhrzeit – wie in gängigen Messengern bei Nachrichten üblich.
+  function formatiereZeitKurz(wert) {
+    if (!wert) return '';
+    var d = new Date(wert);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function tagSchluessel(wert) {
+    var d = new Date(wert);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  }
+
+  // Tagestrenner zwischen Nachrichten ("Heute", "Gestern", sonst Datum).
+  function tagLabel(wert) {
+    var d = new Date(wert);
+    if (isNaN(d.getTime())) return '';
+    if (tagSchluessel(wert) === tagSchluessel(new Date())) return 'Heute';
+    if (tagSchluessel(wert) === tagSchluessel(new Date(Date.now() - 86400000))) return 'Gestern';
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: 'long', year: 'numeric' });
+  }
+
+  // Runder Avatar mit den Initialen des Fahrzeugs/der Anfrage.
+  function avatarKnoten(quelle) {
+    var text = String(quelle || '?').trim();
+    var initial = text ? text.charAt(0).toUpperCase() : '?';
+    return erzeuge('span', 'chat-avatar', initial);
+  }
+
+  // Immer bis zur neuesten Nachricht scrollen (mittlerer Bereich des Fensters).
+  function scrolleNachUnten() {
+    var mitte = document.getElementById('chatMitte');
+    if (mitte) mitte.scrollTop = mitte.scrollHeight;
+  }
+
   /* ===== Status ===== */
 
   var STATUS_LABELS = {
@@ -232,40 +268,68 @@
 
   /* ===== „Meine Chats“ ===== */
 
+  // Kompakte Zeitangabe für die Chatliste: heute Uhrzeit, sonst Datum.
+  function formatiereListeZeit(wert) {
+    if (!wert) return '';
+    var d = new Date(wert);
+    if (isNaN(d.getTime())) return '';
+    if (tagSchluessel(wert) === tagSchluessel(new Date())) return formatiereZeitKurz(wert);
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+  }
+
+  function chatVorschau(c) {
+    var text = (c.vorschau || '').trim();
+    if (!text) {
+      return c.istEntwurf ? 'Neuer Chat – beschreibe, welches Teil du brauchst.' : '';
+    }
+    var prefix = c.letzteRolle === 'assistant'
+      ? 'GCP Assistent: '
+      : (c.letzteRolle === 'staff' ? 'Mitarbeiter: ' : (c.letzteRolle === 'system' ? '' : 'Du: '));
+    return prefix + text;
+  }
+
   function chatEintrag(c) {
-    var knopf = document.createElement('button');
-    knopf.type = 'button';
-    knopf.className = 'chat-eintrag';
-    if (c.ungelesen > 0) knopf.classList.add('chat-eintrag--neu');
+    var eintrag = erzeuge('div', 'chat-listeneintrag');
+    if (c.ungelesen > 0) eintrag.classList.add('chat-listeneintrag--neu');
+    eintrag.setAttribute('role', 'button');
+    eintrag.tabIndex = 0;
 
-    var kopf = erzeuge('div', 'item-kopf');
-    kopf.appendChild(erzeuge('span', 'item-titel', c.titel || 'Fahrzeug'));
+    eintrag.appendChild(avatarKnoten(c.titel || 'Chat'));
+
+    var mitte = erzeuge('div', 'chat-liste-mitte');
+
+    var zeileOben = erzeuge('div', 'chat-liste-zeile');
+    zeileOben.appendChild(erzeuge('span', 'chat-liste-titel', c.titel || 'Fahrzeug'));
+    zeileOben.appendChild(erzeuge('span', 'chat-liste-zeit', formatiereListeZeit(c.letzteZeit || c.aktualisiert || c.erstellt)));
+    mitte.appendChild(zeileOben);
+
+    var vorschau = chatVorschau(c);
+    if (vorschau) mitte.appendChild(erzeuge('div', 'chat-liste-vorschau', vorschau));
+
+    var unten = erzeuge('div', 'chat-liste-unten');
+    var links = erzeuge('div', 'chat-liste-zeile');
     if (c.istEntwurf) {
-      kopf.appendChild(erzeuge('span', 'status-badge status-info', 'Entwurf'));
+      links.appendChild(erzeuge('span', 'status-badge status-info', 'Entwurf'));
     } else {
-      kopf.appendChild(statusBadge(c.status));
+      links.appendChild(statusBadge(c.status));
     }
+    unten.appendChild(links);
     if (c.ungelesen > 0) {
-      kopf.appendChild(erzeuge('span', 'chat-ungelesen', c.ungelesen + ' neu'));
+      unten.appendChild(erzeuge('span', 'chat-ungelesen', String(c.ungelesen)));
     }
-    knopf.appendChild(kopf);
+    mitte.appendChild(unten);
 
-    knopf.appendChild(erzeuge('span', 'chat-eintrag-meta', 'Letzte Aktivität: ' + formatiereDatum(c.aktualisiert || c.erstellt)));
+    eintrag.appendChild(mitte);
 
-    var zusatz;
-    if (c.istEntwurf) {
-      zusatz = 'Noch nicht übergeben – du kannst den Chat fortsetzen.';
-    } else if (c.schreibgeschuetzt) {
-      zusatz = 'Abgeschlossen – nur noch lesbar.';
-    } else if (c.mitarbeiterAktiv) {
-      zusatz = 'Ein Mitarbeiter des GCP-Teams bearbeitet deine Anfrage.';
-    } else {
-      zusatz = 'Offen – du kannst antworten.';
-    }
-    knopf.appendChild(erzeuge('span', 'chat-eintrag-meta', zusatz));
-
-    knopf.addEventListener('click', function () { oeffneChat(c.id); });
-    return knopf;
+    function oeffnen() { oeffneChat(c.id); }
+    eintrag.addEventListener('click', oeffnen);
+    eintrag.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        oeffnen();
+      }
+    });
+    return eintrag;
   }
 
   function ladeChats() {
@@ -352,30 +416,63 @@
     var chat = json.chat || {};
 
     setzeText('chatTitel', chat.titel || 'Chat');
+    setzeText('chatUntertitel', untertitelFuer(json));
+    var av = document.getElementById('chatAvatar');
+    if (av) {
+      var t = String(chat.titel || 'G').trim();
+      av.textContent = (t.charAt(0) || 'G').toUpperCase();
+    }
+
     zeichneFahrzeug(json.fahrzeug, chat.titel);
     zeichneStatusHinweis(json);
     zeichneVerlauf(json.nachrichten);
     zeichneZusammenfassung(json);
     zeichneEingabe(chat);
+    scrolleNachUnten();
+  }
+
+  // Kurze Statuszeile unter dem Chat-Titel (wie der "zuletzt online"-Text).
+  function untertitelFuer(json) {
+    var chat = json.chat || {};
+    var anfrage = json.anfrage;
+    if (chat.schreibgeschuetzt) return 'Abgeschlossen';
+    if (anfrage && anfrage.status === 'wartet_auf_kunde') return 'Ein Mitarbeiter wartet auf deine Antwort';
+    if (chat.mitarbeiterAktiv) return 'Ein Mitarbeiter ist im Chat';
+    if (anfrage && anfrage.status === 'wartet_auf_mitarbeiter') return 'Deine Anfrage wartet auf einen Mitarbeiter';
+    return 'GCP Assistent';
+  }
+
+  function chip(bezeichnung, wert) {
+    var c = erzeuge('span', 'chat-chip');
+    c.appendChild(document.createTextNode(bezeichnung + ': '));
+    c.appendChild(erzeuge('b', null, wert));
+    return c;
+  }
+
+  function chipMono(bezeichnung, wert) {
+    var c = erzeuge('span', 'chat-chip mono');
+    c.appendChild(document.createTextNode(bezeichnung + ' '));
+    c.appendChild(erzeuge('b', null, wert));
+    return c;
   }
 
   function zeichneFahrzeug(fzg, titel) {
-    var box = document.getElementById('chatFahrzeug');
+    var box = document.getElementById('chatKontext');
     leereKnoten(box);
-    if (!fzg && !titel) {
-      box.hidden = true;
-      return;
+    var hatInhalt = false;
+    if (titel) {
+      box.appendChild(chip('Fahrzeug', titel));
+      hatInhalt = true;
     }
-    box.hidden = false;
-    box.appendChild(erzeuge('span', 'chat-kontext-titel', titel || 'Fahrzeug'));
-    var teile = [];
-    if (fzg && fzg.fin) teile.push('FIN ' + fzg.fin);
+    if (fzg && fzg.fin) {
+      box.appendChild(chipMono('FIN', fzg.fin));
+      hatInhalt = true;
+    }
     if (fzg && (fzg.hsn || fzg.tsn)) {
-      teile.push('HSN/TSN ' + [fzg.hsn, fzg.tsn].filter(Boolean).join('/'));
+      box.appendChild(chipMono('HSN/TSN', [fzg.hsn, fzg.tsn].filter(Boolean).join('/')));
+      hatInhalt = true;
     }
-    if (teile.length) {
-      box.appendChild(erzeuge('span', 'chat-kontext-meta', teile.join(' · ')));
-    }
+    box.hidden = !hatInhalt;
   }
 
   function zeichneStatusHinweis(json) {
@@ -421,7 +518,7 @@
     var blase = erzeuge('div', klassen);
     blase.appendChild(erzeuge('span', 'chat-blase-rolle', rolle));
     blase.appendChild(erzeuge('p', 'chat-blase-text', m.text || ''));
-    if (m.zeit) blase.appendChild(erzeuge('span', 'chat-blase-zeit', formatiereDatum(m.zeit)));
+    if (m.zeit) blase.appendChild(erzeuge('span', 'chat-blase-zeit', formatiereZeitKurz(m.zeit)));
     return blase;
   }
 
@@ -430,13 +527,20 @@
     leereKnoten(box);
     var liste = Array.isArray(nachrichten) ? nachrichten : [];
     if (liste.length === 0) {
-      box.appendChild(erzeuge('p', 'muted', 'Noch keine Nachrichten vorhanden.'));
+      box.appendChild(erzeuge('p', 'chat-leer', 'Noch keine Nachrichten vorhanden. Schreib uns einfach, welches Teil du brauchst.'));
       return;
     }
+    var letzterTag = '';
     for (var i = 0; i < liste.length; i++) {
-      box.appendChild(nachrichtBlase(liste[i]));
+      var m = liste[i];
+      var tag = m.zeit ? tagSchluessel(m.zeit) : '';
+      if (tag && tag !== letzterTag) {
+        box.appendChild(erzeuge('span', 'chat-trenner', tagLabel(m.zeit)));
+        letzterTag = tag;
+      }
+      box.appendChild(nachrichtBlase(m));
     }
-    box.scrollTop = box.scrollHeight;
+    scrolleNachUnten();
   }
 
   function zeichneZusammenfassung(json) {
@@ -516,6 +620,14 @@
     }
   }
 
+  // Eingabefeld an den Textinhalt anpassen (wächst bis zu einer Höchstgrenze).
+  function passeEingabeAn() {
+    var feld = document.getElementById('chatInput');
+    if (!feld) return;
+    feld.style.height = 'auto';
+    feld.style.height = Math.min(feld.scrollHeight, 150) + 'px';
+  }
+
   /* ===== Senden / Bestätigen ===== */
 
   function sendeNachricht() {
@@ -540,6 +652,7 @@
         var json = r.json || {};
         if (r.status === 200 && json.ok) {
           feld.value = '';
+          passeEingabeAn();
           return ladeChat(aktuellerChatId);
         }
         if (r.status === 409) {
@@ -923,6 +1036,16 @@
     document.getElementById('chatForm').addEventListener('submit', function (e) {
       e.preventDefault();
       sendeNachricht();
+    });
+
+    // Messenger-Verhalten: Enter sendet, Umschalt+Enter macht einen Zeilenumbruch.
+    var chatInputFeld = document.getElementById('chatInput');
+    chatInputFeld.addEventListener('input', passeEingabeAn);
+    chatInputFeld.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendeNachricht();
+      }
     });
 
     holeJson('/api/auth/me')

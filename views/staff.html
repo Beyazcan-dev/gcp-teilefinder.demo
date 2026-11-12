@@ -81,35 +81,37 @@
 
     <!-- ===== Reiter: Chats ===== -->
     <section id="tab-chats" class="tab-section" role="tabpanel" hidden>
-      <h2>Chats / Anfragen</h2>
-      <p id="chatsNeu" class="neu-hinweis" role="status" hidden></p>
+      <div id="chatsUebersicht">
+        <h2>Chats / Anfragen</h2>
+        <p id="chatsNeu" class="neu-hinweis" role="status" hidden></p>
 
-      <div class="chat-filter">
-        <div class="field">
-          <label for="chatSuche">Suche (Kunde, Fahrzeug, FIN)</label>
-          <input id="chatSuche" class="auth-input" type="search" placeholder="Name, Fahrzeug oder FIN" autocomplete="off" />
+        <div class="chat-filter">
+          <div class="field">
+            <label for="chatSuche">Suche (Kunde, Fahrzeug, FIN)</label>
+            <input id="chatSuche" class="auth-input" type="search" placeholder="Name, Fahrzeug oder FIN" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="chatFilterStatus">Status</label>
+            <select id="chatFilterStatus" class="status-select"></select>
+          </div>
         </div>
-        <div class="field">
-          <label for="chatFilterStatus">Status</label>
-          <select id="chatFilterStatus" class="status-select"></select>
-        </div>
+
+        <div id="chatsListe" class="chat-liste"></div>
+        <p id="chatsLeer" class="leer-hinweis">Noch keine übergebenen Anfragen vorhanden.</p>
       </div>
 
-      <div id="chatsListe" class="karten-liste"></div>
-      <p id="chatsLeer" class="leer-hinweis">Noch keine übergebenen Anfragen vorhanden.</p>
-
-      <!-- ===== Anfrage-Detail als Chat ===== -->
-      <div id="anfrageDetail" class="chat-detail" hidden>
-        <div class="chat-detail-kopf">
-          <button id="anfrageDetailZurueck" class="btn btn-ghost btn-klein" type="button">Zurück</button>
-          <div class="chat-detail-kopf-info">
-            <h3 id="anfrageTitel" class="chat-detail-titel">–</h3>
-            <div class="chat-chips">
-              <span class="chat-chip">Kunde: <b id="anfrageKunde">–</b></span>
-              <span class="chat-chip">Fahrzeug: <b id="anfrageFahrzeug">–</b></span>
-              <span class="chat-chip mono" id="anfrageFinChip" hidden>FIN <b id="anfrageFin">–</b></span>
-              <span class="chat-chip mono" id="anfrageHsnTsnChip" hidden>HSN/TSN <b id="anfrageHsnTsn">–</b></span>
-            </div>
+      <!-- ===== Anfrage-Detail als Messenger-Fenster ===== -->
+      <div id="anfrageDetail" class="chat-fenster chat-ansicht-staff" hidden>
+        <div class="chat-fenster-kopf">
+          <button id="anfrageDetailZurueck" class="chat-zurueck" type="button" aria-label="Zurück zur Liste">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <span id="anfrageAvatar" class="chat-avatar" aria-hidden="true">K</span>
+          <div class="chat-fenster-kopfinfo">
+            <span id="anfrageTitel" class="chat-fenster-titel">–</span>
+            <span id="anfrageUntertitel" class="chat-fenster-untertitel">–</span>
           </div>
           <div class="chat-detail-kopf-status">
             <span id="anfrageStatusWert"></span>
@@ -119,33 +121,44 @@
           </div>
         </div>
 
-        <p id="anfrageDetailFehler" class="auth-fehler" role="alert" hidden></p>
-
-        <div class="chat-detail-teile">
+        <div class="chat-kontextbar">
+          <span class="chat-chip">Fahrzeug: <b id="anfrageFahrzeug">–</b></span>
+          <span class="chat-chip mono" id="anfrageFinChip" hidden>FIN <b id="anfrageFin">–</b></span>
+          <span class="chat-chip mono" id="anfrageHsnTsnChip" hidden>HSN/TSN <b id="anfrageHsnTsn">–</b></span>
           <span class="chat-chip">Teilewunsch: <b id="anfrageTeil">–</b></span>
           <span class="chat-chip">Menge: <b id="anfrageMenge">–</b></span>
           <span class="chat-chip" id="anfrageKommentarChip" hidden>Kommentar: <b id="anfrageKommentar">–</b></span>
           <span class="chat-chip">Übernommen von: <b id="anfrageUebernommenVon">–</b></span>
           <span class="chat-chip">Letzte Aktivität: <b id="anfrageAktualisiert">–</b></span>
+          <span class="chat-chip">Kunde: <b id="anfrageKunde">–</b></span>
         </div>
+
+        <p id="anfrageDetailFehler" class="auth-fehler" role="alert" hidden></p>
 
         <div id="anfrageUebernahmeBox" class="uebernahme-box" hidden>
           <p id="anfrageUebernahmeHinweis" class="muted"></p>
           <button id="anfrageUebernehmen" class="btn btn-primary" type="button">Chat übernehmen</button>
         </div>
 
-        <div id="anfrageVerlauf" class="chat-verlauf" aria-live="polite"></div>
-        <p id="anfrageVerlaufLeer" class="leer-hinweis" hidden>Kein Chatverlauf vorhanden.</p>
+        <div id="anfrageMitte" class="chat-fenster-mitte">
+          <div id="anfrageVerlauf" class="chat-fenster-verlauf" aria-live="polite"></div>
+          <p id="anfrageVerlaufLeer" class="chat-leer" hidden>Kein Chatverlauf vorhanden.</p>
+        </div>
 
-        <form id="anfrageAntwortForm" class="chat-eingabe" hidden>
-          <textarea id="anfrageAntwortText" rows="2" placeholder="Nachricht an den Kunden …"></textarea>
+        <div class="chat-fenster-statuszeile">
           <p id="anfrageAntwortFehler" class="auth-fehler" role="alert" hidden></p>
-          <div class="chat-eingabe-aktionen">
-            <button id="anfrageSenden" class="btn btn-primary" type="submit">Senden</button>
-            <button id="anfrageAbschliessen" class="btn btn-ghost" type="button">Chat abschließen</button>
-          </div>
+          <p id="anfrageAntwortHinweis" class="hinweis-box" role="status" hidden></p>
+        </div>
+
+        <form id="anfrageAntwortForm" class="chat-fenster-eingabe" hidden>
+          <textarea id="anfrageAntwortText" rows="1" placeholder="Nachricht an den Kunden …" aria-label="Nachricht an den Kunden"></textarea>
+          <button id="anfrageSenden" class="chat-senden" type="submit" aria-label="Senden">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+            </svg>
+          </button>
+          <button id="anfrageAbschliessen" class="chat-abschluss" type="button">Abschließen</button>
         </form>
-        <p id="anfrageAntwortHinweis" class="hinweis-box" role="status" hidden></p>
       </div>
     </section>
 

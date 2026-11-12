@@ -88,7 +88,7 @@
     <div id="bereichChats" class="bereich-panel" hidden>
       <section class="panel portal-panel" aria-labelledby="chatsTitel">
         <h2 id="chatsTitel" class="portal-titel">Meine Chats</h2>
-        <div id="chatsListe" class="karten-liste"></div>
+        <div id="chatsListe" class="chat-liste"></div>
         <p id="chatsLeer" class="leer-hinweis">Noch keine Chats vorhanden.</p>
       </section>
     </div>
@@ -115,27 +115,44 @@
       </section>
     </div>
 
-    <!-- ===== Chat-Ansicht ===== -->
-    <section id="bereichChat" class="panel portal-panel" aria-labelledby="chatTitel" hidden>
-      <button id="chatZurueck" class="btn btn-ghost" type="button">Zurück</button>
-      <h2 id="chatTitel" class="portal-titel">Chat</h2>
-      <div id="chatFahrzeug" class="chat-kontext" hidden></div>
-      <p id="chatStatusHinweis" class="hinweis-box" role="status" hidden></p>
+    <!-- ===== Chat-Ansicht (Messenger-Fenster) ===== -->
+    <section id="bereichChat" class="chat-fenster chat-ansicht-kunde" aria-labelledby="chatTitel" hidden>
+      <div class="chat-fenster-kopf">
+        <button id="chatZurueck" class="chat-zurueck" type="button" aria-label="Zurück zu meinen Chats">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <span id="chatAvatar" class="chat-avatar" aria-hidden="true">G</span>
+        <div class="chat-fenster-kopfinfo">
+          <span id="chatTitel" class="chat-fenster-titel">Chat</span>
+          <span id="chatUntertitel" class="chat-fenster-untertitel">GCP Teilefinder</span>
+        </div>
+      </div>
 
-      <div id="chatVerlauf" class="chat-verlauf" aria-live="polite"></div>
+      <div id="chatKontext" class="chat-kontextbar" hidden></div>
 
-      <p id="chatLaedt" class="chat-laedt" role="status" hidden>Die KI antwortet …</p>
-      <p id="chatFehler" class="auth-fehler" role="alert" hidden></p>
+      <p id="chatStatusHinweis" class="chat-fenster-status" role="status" hidden></p>
 
-      <div id="chatZusammenfassung" class="chat-zusammenfassung" hidden></div>
+      <div id="chatMitte" class="chat-fenster-mitte">
+        <div id="chatVerlauf" class="chat-fenster-verlauf" aria-live="polite"></div>
+        <div id="chatZusammenfassung" class="chat-zusammenfassung" hidden></div>
+      </div>
 
-      <form id="chatForm" class="chat-eingabe">
-        <label class="detail-notiz-label" for="chatInput">Deine Nachricht</label>
-        <textarea id="chatInput" rows="2" placeholder="Zum Beispiel: Bremse vorne"></textarea>
-        <button id="chatSenden" class="btn btn-primary" type="submit">Senden</button>
+      <div class="chat-fenster-statuszeile">
+        <p id="chatLaedt" class="chat-laedt" role="status" hidden>Die KI antwortet …</p>
+        <p id="chatFehler" class="auth-fehler" role="alert" hidden></p>
+        <p id="chatReadonly" class="hinweis-box" hidden></p>
+      </div>
+
+      <form id="chatForm" class="chat-fenster-eingabe">
+        <textarea id="chatInput" rows="1" placeholder="Nachricht schreiben …" aria-label="Deine Nachricht"></textarea>
+        <button id="chatSenden" class="chat-senden" type="submit" aria-label="Senden">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+          </svg>
+        </button>
       </form>
-
-      <p id="chatReadonly" class="hinweis-box" hidden></p>
     </section>
 
     <!-- ===== Scan-Dialog: Fahrzeugschein ===== -->
